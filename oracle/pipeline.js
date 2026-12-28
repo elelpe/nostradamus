@@ -78,6 +78,16 @@ function similar(a, b) {
   return both / (x.size + y.size - both) >= 0.6;
 }
 
+// Kalender-Vorhersagen: ob ein fest angesetzter Termin stattfindet, beginnt oder endet. Das ist keine Weissagung.
+const DATE = "am (?:[A-Za-zäöü]+, )?\\d{1,2}\\.\\d{1,2}\\.\\d{4}";
+const CALENDAR = [
+  /\bfinde[nt]\b.*\bstatt\b/i,
+  /wie geplant|planmäßig|wie (?:im|vom|von) .{0,60}vorgesehen/i,
+  new RegExp(`\\b(?:beginnt|beginnen|endet|enden|startet|starten|eröffnet|spielt|spielen)\\b.*\\b${DATE}`, "i"),
+  new RegExp(`\\bgibt\\b.*\\b${DATE} bekannt`, "i"),
+];
+const calendarOnly = (s) => CALENDAR.some((r) => r.test(String(s)));
+
 // Jahresrunde: Die Stichtage sollen sich über das Jahr verteilen. Je Unterkategorie dürfen sich
 // höchstens EARLY_MAX Ereignisse in den ersten EARLY_DAYS Tagen entscheiden.
 const EARLY_DAYS = 60, EARLY_MAX = 2;
@@ -144,7 +154,7 @@ async function generateSub({ ask, period, sub, count, now, avoid = [], startNo =
     stats.drafted++;
     const v = Core.validateEvent(raw, period);
     const key = v.ok ? norm(v.event.statement) : "";
-    if (!v.ok || seen.has(key) || avoid.some((s) => similar(s, v.event.statement))) { stats.ruleRejected++; continue; }
+    if (!v.ok || seen.has(key) || calendarOnly(v.event.statement) || avoid.some((s) => similar(s, v.event.statement))) { stats.ruleRejected++; continue; }
     if (cutoff && v.event.deadline < cutoff && ++early > EARLY_MAX) { stats.ruleRejected++; continue; }
     seen.add(key);
     const src = matchSource(raw.source_url, sources);
@@ -187,7 +197,7 @@ async function parallel(items, limit, fn) {
   await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => { while (queue.length) await fn(queue.shift()); }));
 }
 
-// Räumt den Pool einer Runde auf, bevor er ergänzt wird: Doppelungen zwischen Unterkategorien und (Jahresrunde)
+// Räumt den Pool einer Runde auf, bevor er ergänzt wird: Doppelungen zwischen Unterkategorien, bloße Termine und (Jahresrunde)
 // zu viele frühe Stichtage. Gelöscht wird nur, was noch keine Gruppe gezogen hat.
 async function prune({ store, period, have, log }) {
   if (!store.roundDraws || !store.deleteEvents) return have;
@@ -196,14 +206,14 @@ async function prune({ store, period, have, log }) {
   const cutoff = earlyCutoff(period), kept = [], early = {}, gone = [];
   for (const e of have.filter((x) => x.lang === "de").sort((x, y) => (x.id < y.id ? -1 : 1))) {
     const isEarly = cutoff && e.deadline < cutoff;
-    const drop = kept.some((k) => k.sub !== e.sub && similar(k.statement, e.statement)) || (isEarly && (early[e.sub] || 0) >= EARLY_MAX);
+    const drop = calendarOnly(e.statement) || kept.some((k) => k.sub !== e.sub && similar(k.statement, e.statement)) || (isEarly && (early[e.sub] || 0) >= EARLY_MAX);
     if (drop && !drawn.has(e.key)) { gone.push(e.key); continue; }
     kept.push(e);
     if (isEarly) early[e.sub] = (early[e.sub] || 0) + 1;
   }
   if (!gone.length) return have;
   await store.deleteEvents(gone);
-  log(`${period.id}: ${gone.length} Ereignisse aus dem Pool entfernt (Doppelungen oder zu früher Stichtag)`);
+  log(`${period.id}: ${gone.length} Ereignisse aus dem Pool entfernt (Doppelungen, bloße Termine oder zu früher Stichtag)`);
   return have.filter((e) => !gone.includes(e.key));
 }
 
@@ -307,4 +317,4 @@ async function run({ ask, store, now = Core.wallClock(), log = console.log, only
   if (!only || only === "resolve") log(`Auswertung: ${await resolveDue({ ask, store, now, log })} fällige Ereignisse`);
 }
 
-module.exports = { targets, generateSub, translateSub, generateRound, resolveBatch, resolveDue, run, matchSource, genPrompt, resolvePrompt, similar };
+module.exports = { targets, generateSub, translateSub, generateRound, resolveBatch, resolveDue, run, matchSource, genPrompt, resolvePrompt, similar, calendarOnly };

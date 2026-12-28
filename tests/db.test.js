@@ -198,3 +198,29 @@ test("Verlassen: Leitung geht über, die letzte Person löst die Gruppe auf", as
   assert.equal((await w.admin("select count(*)::int n from groups")).rows[0].n, 0);
   assert.equal((await w.rpc("nd_me", { p_code: code(1) })).groups.length, 0);
 });
+
+test("Ziehung wächst mit dem Pool, solange getippt werden kann; Gezogenes und Tipps bleiben", async () => {
+  const w = await world();
+  await w.seedRound("week:2027-W02", "week", 24, { subs: ["pol-de"], perSub: 2 });
+  const first = (await w.rpc("nd_group_state", { p_code: code(0), p_group: w.group.id })).rounds[0].events.map((e) => e.id);
+  assert.equal(first.length, 2);
+  await w.rpc("nd_set_tip", { p_code: code(0), p_group: w.group.id, p_event: first[0], p_side: "yes" });
+  for (const sub of ["pol-de", "te-ki"]) for (let n = 3; n <= 6; n++) {
+    await w.admin(
+      "insert into events (id, key, round_id, lang, sub, statement, deadline, prob) values ($1,$2,'week:2027-W02','de',$3,$4, current_date + 2, 50)",
+      [`week:2027-W02|de|${sub}|${n}`, `week:2027-W02|${sub}|${n}`, sub, `Neue Aussage ${n} zu ${sub}`]);
+  }
+  const st = await w.rpc("nd_group_state", { p_code: code(0), p_group: w.group.id });
+  const ids = st.rounds[0].events.map((e) => e.id);
+  assert.equal(ids.length, Math.min(10, COUNTS.week));
+  assert.equal(new Set(ids).size, ids.length);
+  for (const id of first) assert.ok(ids.includes(id));
+  assert.equal(st.rounds[0].tips[w.anna.id][first[0]], "yes");
+  const again = (await w.rpc("nd_group_state", { p_code: code(0), p_group: w.group.id })).rounds[0].events.map((e) => e.id);
+  assert.deepEqual(again.sort(), ids.slice().sort());
+  // Tippfenster zu: nichts kommt mehr dazu
+  await w.admin("update rounds set tip_close = now() - interval '1 hour' where id = 'week:2027-W02'");
+  await w.admin("insert into events (id, key, round_id, lang, sub, statement, deadline, prob) values ('week:2027-W02|de|te-ki|9','week:2027-W02|te-ki|9','week:2027-W02','de','te-ki','Zu spät', current_date + 2, 50)");
+  const late = (await w.rpc("nd_group_state", { p_code: code(0), p_group: w.group.id })).rounds[0].events.length;
+  assert.equal(late, ids.length);
+});

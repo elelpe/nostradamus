@@ -198,3 +198,23 @@ test("Jahresrunde: höchstens zwei frühe Stichtage je Thema, Nummern schließen
   assert.equal(stats.ruleRejected, 2);
   assert.deepEqual(events.map((e) => e.id.split("|").pop()), ["8", "9", "10", "11", "12"]);
 });
+
+test("Bloße Termine sind keine Weissagung: stattfinden, beginnen, enden, bekannt geben am festen Tag", () => {
+  for (const s of [
+    "Die CES 2027 endet am 09.01.2027 in Las Vegas wie im offiziellen Programm vorgesehen.",
+    "Die 84. Golden Globe Awards finden am 10.01.2027 in Beverly Hills statt.",
+    "Das Hauptfeld der Australian Open 2027 beginnt am 17.01.2027.",
+    "Die Academy gibt die Oscar-Nominierungen für die 99. Verleihung am 21.01.2027 bekannt.",
+    "Apple eröffnet die WWDC 2027 mit der Keynote am Montag, 07.06.2027.",
+    "Die Band Prong spielt am 08.06.2027 im Wizemann in Stuttgart.",
+    "Die 99. Oscars finden am 14.03.2027 wie geplant in Hollywood statt.",
+  ]) assert.equal(P.calendarOnly(s), true, s);
+  for (const s of [
+    "Die EZB erhöht den Einlagesatz bei ihrer Sitzung am 04.02.2027 gegenüber dem bisherigen Stand.",
+    "Die CDU wird bei der Landtagswahl in Schleswig-Holstein am 18.04.2027 stärkste Partei vor AfD, SPD und Grünen.",
+    "Die Blue-Origin-Mission Blue Moon Pathfinder Mission 1 startet bis einschließlich 31.03.2027 mit einer New Glenn von Cape Canaveral.",
+    "Der 21. Parteitag der KP Chinas wird bis 31.12.2027 eröffnet.",
+    "Light No Fire von Hello Games erscheint bis zum 31.12.2027.",
+    "Die Carolina Hurricanes gewinnen den Stanley Cup 2027.",
+  ]) assert.equal(P.calendarOnly(s), false, s);
+});
