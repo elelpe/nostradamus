@@ -182,6 +182,12 @@
     <div class="modes" role="tablist" aria-label="${esc(t("modesLabel"))}">
       ${C.MODE_IDS.map((m) => `<button role="tab" id="tab-${m}" aria-controls="mode-panel" tabindex="${ui.mode === m ? 0 : -1}" data-act="mode" data-mode="${m}" data-fk="mode-${m}" aria-selected="${ui.mode === m}">${esc(t(m))}</button>`).join("")}
     </div>`;
+  // Am Seitenende: direkt zu den Tipps der anderen Runden, ohne nach oben zu scrollen
+  const modeJump = () => `
+    <nav class="mode-jump" aria-label="${esc(t("jumpLabel"))}">
+      <span>${esc(t("jumpLabel"))}</span>
+      ${C.MODE_IDS.filter((m) => m !== ui.mode).map((m) => `<button class="ghost" data-act="mode-jump" data-mode="${m}" data-fk="jump-${m}">${esc(t(m))}</button>`).join("")}
+    </nav>`;
   const panel = (html) => `<div role="tabpanel" id="mode-panel" aria-labelledby="tab-${ui.mode}">${html}</div>`;
 
   function plain(text, extra) {
@@ -383,7 +389,8 @@
           ? roundBlock(r) + `<button class="link" data-act="why" data-key="${esc(key)}" data-fk="${esc(key)}">${esc(t("hide"))}</button>`
           : collapsed(r.id);
       }).join("")}
-      ${older.map((s) => collapsed(s.id)).join("")}`);
+      ${older.map((s) => collapsed(s.id)).join("")}
+      ${modeJump()}`);
   }
 
   function table(rows) {
@@ -542,6 +549,7 @@
     uilang(d) { L.uiLang = d.lang; save(); },
     tab(d) { ui.tab = d.tab; ui.error = ""; ui.tipError = null; ui.confirm = ""; ui.flash = ""; writeHash(true); window.scrollTo(0, 0); },
     mode(d) { ui.mode = d.mode; writeHash(true); },
+    "mode-jump"(d) { ui.mode = d.mode; writeHash(true); window.scrollTo(0, 0); },
     "signin-toggle"() { ui.signin = !ui.signin; ui.error = ""; },
     "code-done"() { ui.newCode = false; window.scrollTo(0, 0); },
     "show-code"() { ui.showCode = !ui.showCode; },

@@ -70,6 +70,8 @@ main:focus { outline: none; }
 .modes button:hover { color: var(--parch); }
 .modes button[aria-selected="true"] { color: var(--gold-bright); border-bottom-color: var(--gold); }
 
+.mode-jump { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.8rem; margin: 1.4rem 0 1rem; color: var(--moonlight); }
+
 /* ---- Runde ---- */
 .round { margin-bottom: 2.6rem; }
 .round-head { margin-bottom: 1.1rem; }

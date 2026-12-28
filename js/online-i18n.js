@@ -2,7 +2,7 @@
 I18N.extend("de", {
   notReady: "Das Spiel ist noch nicht eingerichtet.",
   loading: "Das Orakel blättert…",
-  joinGame: "Mitspielen", haveCode: "Ich habe schon einen Code", codeLabel: "Dein persönlicher Code", signIn: "Anmelden", back: "Zurück",
+  jumpLabel: "Weiter tippen:", joinGame: "Mitspielen", haveCode: "Ich habe schon einen Code", codeLabel: "Dein persönlicher Code", signIn: "Anmelden", back: "Zurück",
   invited: "Du wurdest in eine Gruppe eingeladen. Nenne deinen Namen, dann bist du dabei.",
   codeTitle: "Dein persönlicher Code",
   codeHint: "Notiere diesen Code. Nur mit ihm kommst du auf einem anderen Gerät oder nach dem Löschen der Browserdaten wieder an dein Konto. Wer ihn verliert, verliert das Konto; wer ihn kennt, kann in deinem Namen tippen.",
@@ -41,7 +41,7 @@ I18N.extend("de", {
 I18N.extend("en", {
   notReady: "The game has not been set up yet.",
   loading: "The oracle is leafing through its pages…",
-  joinGame: "Join the game", haveCode: "I already have a code", codeLabel: "Your personal code", signIn: "Sign in", back: "Back",
+  jumpLabel: "Keep tipping:", joinGame: "Join the game", haveCode: "I already have a code", codeLabel: "Your personal code", signIn: "Sign in", back: "Back",
   invited: "You have been invited to a group. Tell us your name and you are in.",
   codeTitle: "Your personal code",
   codeHint: "Write this code down. It is the only way back into your account on another device or after clearing your browser data. If you lose it, the account is lost; anyone who knows it can tip in your name.",
