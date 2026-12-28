@@ -9,7 +9,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const usage = { calls: 0, input: 0, output: 0, searches: 0 };
 
 async function post(body) {
-  const key = process.env.ANTHROPIC_API_KEY;
+  const key = String(process.env.ANTHROPIC_API_KEY || "").replace(/\s+/g, "");
   if (!key) throw new Error("ANTHROPIC_API_KEY fehlt (GitHub-Geheimnis nicht gesetzt)");
   let last;
   for (let attempt = 0; attempt < 5; attempt++) {

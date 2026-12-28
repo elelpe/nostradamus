@@ -2,7 +2,15 @@
 // Adresse und Dienstschlüssel kommen aus der Umgebung (GitHub-Geheimnisse), nie aus einer Datei.
 "use strict";
 
+// Eingefügte Geheimnisse enthalten oft Zeilenumbrüche oder stehen versehentlich doppelt da
+function tidy(value) {
+  const v = String(value || "").replace(/\s+/g, "");
+  const half = v.slice(0, v.length / 2);
+  return v.length % 2 === 0 && half && half === v.slice(v.length / 2) ? half : v;
+}
+
 function createStore({ url = process.env.SUPABASE_URL, key = process.env.SUPABASE_SERVICE_KEY } = {}) {
+  url = tidy(url).replace(/\/+$/, ""); key = tidy(key);
   if (!url || !key) throw new Error("SUPABASE_URL oder SUPABASE_SERVICE_KEY fehlt (GitHub-Geheimnisse nicht gesetzt)");
   const base = url.replace(/\/$/, "") + "/rest/v1/";
   async function call(method, path, body, prefer) {
