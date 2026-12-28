@@ -245,3 +245,50 @@ test("Sprachwechsel in offener Runde: die Runde bleibt in ihrer Sprache, kein Er
   const langs = (await w.admin("select distinct lang from events where id = any ($1)", [month])).rows.map((r) => r.lang);
   assert.deepEqual(langs, ["en"]);
 });
+
+test("Bremse: zu viele neue Konten oder Gruppen in kurzer Zeit werden abgewiesen; verwaiste Konten verschwinden", async () => {
+  const w = await world();
+  // ein altes Konto ohne Gruppe und eines mit Gruppe (Anna, künstlich gealtert)
+  await w.rpc("nd_register", { p_name: "Karteileiche", p_code: code(7) });
+  await w.admin("update players set created_at = now() - interval '100 days' where name in ('Karteileiche', 'Anna')");
+  await w.admin("insert into players (name, secret_hash) select 'Skript ' || n, 'h' || n from generate_series(1, 57) n"); // mit Ben: 58 in der letzten Stunde
+  await w.rpc("nd_register", { p_name: "Nr 59", p_code: code(2) });
+  await w.rpc("nd_register", { p_name: "Nr 60", p_code: code(3) });
+  await assert.rejects(w.rpc("nd_register", { p_name: "Zu viel", p_code: code(4) }), /ND_BUSY/);
+  assert.equal((await w.admin("select count(*)::int n from players where name = 'Karteileiche'")).rows[0].n, 0);
+  assert.equal((await w.rpc("nd_me", { p_code: code(0) })).name, "Anna"); // spielt in einer Gruppe, bleibt
+  // nach einer Stunde geht es wieder
+  await w.admin("update players set created_at = now() - interval '2 hours' where name like 'Skript %'");
+  await w.rpc("nd_register", { p_name: "Wieder frei", p_code: code(5) });
+
+  await w.admin("insert into groups (name, lang, subs, counts, invite, leader) select 'G' || n, 'de', '{pol-de}', '{}', 'INV' || n, $1 from generate_series(1, 29) n", [w.ben.id]); // mit Runde 1: 30
+  await assert.rejects(w.rpc("nd_create_group", { p_code: code(0), p_name: "Noch eine", p_lang: "de", p_subs: SUBS, p_counts: COUNTS, p_bots: false }), /ND_BUSY/);
+  await assert.rejects(w.asAnon("select nd.throttle(0, 0, 1, 1)"), /permission denied/);
+});
+
+test("Leitung: neuer Einladungscode macht den alten ungültig; entferntes Mitglied verliert Tipps und kommt nicht zurück", async () => {
+  const w = await world();
+  await w.seedRound("week:2027-W02", "week", 24);
+  const old = w.group.invite;
+  await w.rpc("nd_join_group", { p_code: code(1), p_invite: old });
+  const ev = (await w.rpc("nd_group_state", { p_code: code(1), p_group: w.group.id })).rounds[0].events[0].id;
+  await w.rpc("nd_set_tip", { p_code: code(1), p_group: w.group.id, p_event: ev, p_side: "yes" });
+
+  await assert.rejects(w.rpc("nd_new_invite", { p_code: code(1), p_group: w.group.id }), /ND_NOT_LEADER/);
+  await assert.rejects(w.rpc("nd_remove_member", { p_code: code(1), p_group: w.group.id, p_player: w.anna.id }), /ND_NOT_LEADER/);
+  await assert.rejects(w.rpc("nd_remove_member", { p_code: code(0), p_group: w.group.id, p_player: w.anna.id }), /ND_BAD_TARGET/); // nicht sich selbst
+  await assert.rejects(w.rpc("nd_remove_member", { p_code: code(0), p_group: w.group.id, p_player: "00000000-0000-0000-0000-000000000000" }), /ND_BAD_TARGET/);
+
+  const g1 = await w.rpc("nd_new_invite", { p_code: code(0), p_group: w.group.id });
+  assert.match(g1.invite, /^[A-Z2-9]{8}$/);
+  assert.notEqual(g1.invite, old);
+  await w.rpc("nd_register", { p_name: "Cem", p_code: code(2) });
+  await assert.rejects(w.rpc("nd_join_group", { p_code: code(2), p_invite: old }), /ND_BAD_INVITE/);
+
+  const g2 = await w.rpc("nd_remove_member", { p_code: code(0), p_group: w.group.id, p_player: w.ben.id });
+  assert.notEqual(g2.invite, g1.invite); // Code wird beim Entfernen erneuert
+  await assert.rejects(w.rpc("nd_group_state", { p_code: code(1), p_group: w.group.id }), /ND_NOT_MEMBER/);
+  await assert.rejects(w.rpc("nd_join_group", { p_code: code(1), p_invite: g1.invite }), /ND_BAD_INVITE/);
+  assert.equal((await w.admin("select count(*)::int n from tips where player_id = $1", [w.ben.id])).rows[0].n, 0);
+  assert.deepEqual((await w.rpc("nd_group_state", { p_code: code(0), p_group: w.group.id })).members.map((m) => m.name), ["Anna"]);
+});

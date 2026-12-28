@@ -15,7 +15,7 @@
   let me = null; // { id, name, groups }
   let G = null;  // Stand der geöffneten Gruppe
   const ui = { tab: "tips", mode: "week", open: new Set(), rankRound: {}, screen: "", signin: false, newCode: false, showCode: false,
-    confirm: "", error: "", flash: "", busy: false, invite: "", newG: null, editG: null, loadError: false, focus: null };
+    confirm: "", error: "", flash: "", busy: false, invite: "", newG: null, editG: null, loadError: false, focus: null, moreOpen: false, tipError: null };
 
   // ---- Ansicht und Modus stehen in der Adresse (#rank/month), damit Zurück-Taste und Lesezeichen funktionieren.
   // Einladungslinks (#join-…) bleiben davon unberührt; boot() wertet sie vorher aus.
@@ -80,6 +80,7 @@
   const showCode = (c) => c.replace(/(.{4})(?=.)/g, "$1-");
   const cleanCode = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   const inviteLink = (code) => location.origin + location.pathname + "#join-" + code;
+  const countLine = (m, n) => t(n === 1 ? "countLine1" : "countLine", { mode: t(m), n });
   const newDraft = () => ({ name: "", lang: L.uiLang, subs: C.ALL_SUBS.slice(), bots: false,
     counts: { week: C.MODES.week.defaultCount, month: C.MODES.month.defaultCount, year: C.MODES.year.defaultCount } });
 
@@ -115,13 +116,14 @@
   }
 
   // ---- Laden ---------------------------------------------------------------------------------------------
-  const errText = (e) => t("err_" + (e && e.code ? e.code : "net"));
+  const errText = (e) => { const k = "err_" + (e && e.code ? e.code : "net"), s = t(k); return s === k ? t("err_server") : s; };
+  const loadFail = (e) => (e && e.code === "net" ? "net" : "server");
   async function loadMe() {
     try {
       me = await Api.rpc("nd_me", { p_code: L.code });
       ui.loadError = false;
     } catch (e) {
-      if (e.code === "ND_AUTH") { L.code = ""; L.groupId = ""; save(); ui.error = errText(e); } else ui.loadError = true;
+      if (e.code === "ND_AUTH") { L.code = ""; L.groupId = ""; save(); ui.error = errText(e); } else ui.loadError = loadFail(e);
       me = null;
     }
   }
@@ -135,10 +137,13 @@
       ui.loadError = false;
       lastLoad = Date.now();
     } catch (e) {
-      if (e.code === "ND_NOT_MEMBER") { G = null; L.groupId = ""; save(); await loadMe(); } else ui.loadError = true;
+      if (e.code === "ND_NOT_MEMBER") { G = null; L.groupId = ""; save(); await loadMe(); }
+      else if (e.code === "ND_AUTH") { L.code = ""; L.groupId = ""; save(); me = null; G = null; ui.error = errText(e); } // Code gilt nicht mehr: zurück zur Anmeldung
+      else ui.loadError = loadFail(e);
     }
   }
   let lastLoad = 0;
+  let tipChain = Promise.resolve(), tipsInFlight = 0; // Tipps gehen der Reihe nach zur Datenbank
   async function boot() {
     const m = /^#join-([A-Za-z0-9]{8})$/.exec(location.hash);
     if (m) { ui.invite = m[1].toUpperCase(); history.replaceState(null, "", location.pathname + location.search); }
@@ -159,7 +164,7 @@
     if (me.groups.length) await loadGroup((me.groups.find((g) => g.id === L.groupId) || me.groups[0]).id);
   }
   async function refresh() {
-    if (!me || !G || ui.busy || document.hidden) return;
+    if (!me || !G || ui.busy || tipsInFlight || document.hidden) return;
     const round = [...ui.open].map((k) => k.replace(/^round#/, "")).find((id) => /^(week|month|year):/.test(id) && !G.rounds.some((r) => r.id === id));
     await loadGroup(G.group.id, round);
     render();
@@ -212,7 +217,7 @@
 
   const codeBox = (text, key) => `
     <p class="codebox"><code>${esc(text)}</code>
-      <button class="link" type="button" data-act="copy" data-text="${esc(text)}" data-key="${key}" data-fk="copy-${key}">${esc(ui.flash === key ? t("copied") : t("copy"))}</button></p>`;
+      <button class="link" type="button" data-act="copy" data-text="${esc(text)}" data-key="${key}" data-fk="copy-${key}">${esc(ui.flash === key ? t("copied") : ui.flash === key + "!" ? t("copyManual") : t("copy_" + key))}</button></p>`;
 
   function codeScreen() {
     return `${header()}
@@ -239,13 +244,10 @@
     }).join("");
     const counts = C.MODE_IDS.map((m) => `
       <label class="count">
-        <span data-count="${m}">${esc(t("countLine", { mode: t(m), n: g.counts[m] }))}</span>
+        <span data-count="${m}">${esc(countLine(m, g.counts[m]))}</span>
         <input type="range" min="1" max="${C.MODES[m].maxEvents}" value="${g.counts[m]}" data-field="count" data-mode="${m}" data-fk="${which}-count-${m}">
       </label>`).join("");
-    return `
-      <div class="stack" data-draft="${which}">
-        <label for="${which}-gname">${esc(t("groupName"))}</label>
-        <input id="${which}-gname" name="${which}-gname" autocomplete="off" data-field="gname" data-fk="${which}-gname" maxlength="30" value="${esc(g.name)}" placeholder="${esc(t("groupDefault"))}…">
+    const more = `
         <fieldset class="plain">
           <legend>${esc(t("eventLang"))}</legend>
           <div class="chips">
@@ -258,7 +260,15 @@
         <h3>${esc(t("counts"))}</h3>
         ${counts}
         <label class="chip check"><input type="checkbox" data-field="bots" data-fk="${which}-bots" ${g.bots ? "checked" : ""}><span>${esc(t("bots"))}</span></label>
-        <p class="hint">${esc(t("botsHint"))}</p>
+        <p class="hint">${esc(t("botsHint"))}</p>`;
+    return `
+      <div class="stack" data-draft="${which}">
+        <label for="${which}-gname">${esc(t("groupName"))}</label>
+        <input id="${which}-gname" name="${which}-gname" autocomplete="off" data-field="gname" data-fk="${which}-gname" maxlength="30" value="${esc(g.name)}" placeholder="${esc(t("groupDefault"))}…">
+        ${which === "new"
+          ? `<p class="hint">${esc(t("createHint"))}</p>
+             <details class="more" data-more ${ui.moreOpen ? "open" : ""}><summary data-fk="new-more">${esc(t("moreSettings"))}</summary><div class="stack">${more}</div></details>`
+          : more}
       </div>`;
   }
 
@@ -270,17 +280,17 @@
         <p class="hint">${esc(t("homeHint"))}</p>
         ${errorLine()}
         <section class="round">
+          <header class="round-head"><h2>${esc(t("createGroup"))}</h2></header>
+          ${groupForm(ui.newG, "new")}
+          <button class="primary wide" data-act="create" data-fk="create">${esc(t("createGroup"))}</button>
+        </section>
+        <section class="round">
           <header class="round-head"><h2>${esc(t("joinGroup"))}</h2></header>
           <form data-form="join" class="stack">
             <label for="invite">${esc(t("inviteCode"))}</label>
             <input id="invite" name="invite" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
             <button class="ghost" type="submit">${esc(t("joinBtn"))}</button>
           </form>
-        </section>
-        <section class="round">
-          <header class="round-head"><h2>${esc(t("createGroup"))}</h2></header>
-          ${groupForm(ui.newG, "new")}
-          <button class="primary wide" data-act="create" data-fk="create">${esc(t("createGroup"))}</button>
         </section>
         ${me.groups.length ? `<button class="link" data-act="home-back" data-fk="home-back">${esc(t("back"))}</button>` : ""}
       </main>`;
@@ -297,9 +307,9 @@
           <button class="pick ${side}" data-act="tip" data-round="${esc(r.id)}" data-ev="${esc(ev.id)}" data-side="${side}" data-fk="tip-${esc(ev.id)}-${side}" aria-pressed="${my === side}">
             <span class="pick-side">${esc(t(side))}</span><span class="pick-pts">${esc(t("pts", { p: num(C.points(ev.prob, side)) }))}</span>
           </button>`).join("")}
-      </div>`;
+      </div>${ui.tipError && ui.tipError.ev === ev.id ? `<p class="error" role="alert">${esc(ui.tipError.text)}</p>` : ""}`;
     } else {
-      const names = (side) => players().filter((pl) => r.tips[pl.id] && r.tips[pl.id][ev.id] === side).map((pl) => (pl.me ? `<strong>${esc(t("you"))}</strong>` : esc(pl.name))).join(", ") || esc(t("nobody"));
+      const names = (side) => players().filter((pl) => r.tips[pl.id] && r.tips[pl.id][ev.id] === side).map((pl) => (pl.me ? `<strong>${esc(t("you"))}</strong>` : `<bdi>${esc(pl.name)}</bdi>`)).join(", ") || esc(t("nobody"));
       let verdict, cls = "pending";
       if (out === "yes" || out === "no") { verdict = t(out === "yes" ? "outYes" : "outNo"); cls = out; }
       else if (out === "void") { verdict = t("outVoid"); cls = "void"; }
@@ -346,6 +356,7 @@
           <p class="dates">${esc(t("range", { from: fmtDay(p.start), to: fmtDay(p.lastEventDay) }))}</p>
           ${status}
         </header>
+        ${ph === "open" && !G.rounds.some((x) => Object.keys(x.tips[G.me] || {}).length) ? `<p class="banner">${esc(t("firstTipHint"))}</p>` : ""}
         <ol class="prophecies">${r.events.map((ev, i) => prophecy(r, ev, i, ph)).join("")}</ol>
       </section>`;
   }
@@ -363,7 +374,7 @@
     };
     return modeTabs() + panel(`
       ${errorLine()}
-      ${current.length ? current.map(roundBlock).join("") : `<section class="round"><p class="status">${esc(t(running.length ? "nextSoon" : "noRound"))}</p></section>`}
+      ${current.length ? current.map(roundBlock).join("") : `<section class="round"><p class="status">${esc(t(running.length ? "nextSoon" : "noRound"))}</p>${running.length ? "" : `<p class="status">${esc(t("emptyInvite"))}</p><button class="ghost" data-act="tab" data-tab="group" data-fk="empty-invite">${esc(t("inviteCta"))}</button>`}</section>`}
       ${running.map(roundBlock).join("")}
       ${closed.length || older.length ? `<h2 class="earlier">${esc(t("earlier"))}</h2>` : ""}
       ${closed.map((r) => {
@@ -383,7 +394,7 @@
           ${C.rank(rows).map((x) => `
             <tr class="${x.me ? "me" : ""}">
               <td class="place">${x.rank}.</td>
-              <td>${esc(x.name)}${x.bot ? `<small>${esc(botNote(x.bot))}</small>` : ""}</td>
+              <td><bdi>${esc(x.name)}</bdi>${x.bot ? `<small>${esc(botNote(x.bot))}</small>` : ""}</td>
               <td class="n">${x.hits}</td>
               <td class="n pts">${num(x.points)}</td>
             </tr>`).join("")}
@@ -411,20 +422,29 @@
         </header>
         ${table(scoreRows(sel))}
       </section>
-      ${ui.mode === "year" ? "" : `<section class="round"><header class="round-head"><h2>${esc(t("yearTotal", { year: p.year }))}</h2><p class="dates">${esc(t("yearTotalHint", { year: p.year }))}</p></header>${table(total)}</section>`}
+      ${ui.mode === "year" ? "" : `<section class="round"><header class="round-head"><h2>${esc(t("yearTotal", { year: p.year }))}</h2><p class="dates">${esc(t("yearTotalHint_" + ui.mode, { year: p.year }))}</p></header>${table(total)}</section>`}
       <section class="round"><header class="round-head"><h2>${esc(t("winners"))}</h2></header>${winners ? `<ul class="winners">${winners}</ul>` : `<p class="status">${esc(t("noWinners"))}</p>`}</section>`);
   }
 
   function groupView() {
     const g = G.group;
+    // Fehler einer bestätigten Aktion erscheint direkt bei der Rückfrage
+    const errAt = (key) => (ui.confirm === key ? errorLine() : "");
+    const cancelBtn = `<button class="ghost" data-act="confirm-no" data-fk="confirm-no">${esc(t("cancel"))}</button>`;
+    const removeBox = (pl) => ui.confirm === "remove:" + pl.id
+      ? `<div class="ask"><p class="error" role="alert">${esc(t("removeConfirm", { name: pl.name }))}</p>${errAt("remove:" + pl.id)}<button class="ghost danger" data-act="remove-yes" data-player="${esc(pl.id)}" data-fk="remove-yes">${esc(t("removeYes"))}</button> ${cancelBtn}</div>`
+      : "";
+    const removeBtn = (pl) => isLeader() && !pl.me && !pl.bot && ui.confirm !== "remove:" + pl.id
+      ? `<button class="link" type="button" data-act="remove" data-player="${esc(pl.id)}" data-fk="remove:${esc(pl.id)}" aria-label="${esc(t("removeAria", { name: pl.name }))}">${esc(t("remove"))}</button>`
+      : "";
     const settings = isLeader()
       ? `<p class="dates">${esc(t("appliesNext"))}</p>${groupForm(ui.editG, "edit")}
-         ${errorLine()}${ui.flash === "saved" ? `<p class="hint" role="status">${esc(t("saved"))}</p>` : ""}
+         ${ui.confirm ? "" : errorLine()}${ui.flash === "saved" ? `<p class="hint" role="status">${esc(t("saved"))}</p>` : ""}
          <button class="primary wide" data-act="save-group" data-fk="save-group">${esc(t("save"))}</button>`
       : `<p class="hint">${esc(t("settingsRead"))}</p>
          <p>${esc(t("langLine", { lang: t(g.lang === "de" ? "langDe" : "langEn") }))}</p>
          <p>${esc(t("topicsList", { list: C.ALL_SUBS.filter((s) => g.subs.includes(s)).map((s) => t(s)).join(", ") }))}</p>
-         <p>${C.MODE_IDS.map((m) => esc(t("countLine", { mode: t(m), n: g.counts[m] }))).join("<br>")}</p>`;
+         <p>${C.MODE_IDS.map((m) => esc(countLine(m, g.counts[m]))).join("<br>")}</p>`;
     return `
       <section class="round">
         <header class="round-head"><h2>${esc(g.name)}</h2></header>
@@ -432,11 +452,14 @@
         ${codeBox(inviteLink(g.invite), "link")}
         ${codeBox(g.invite, "invite")}
         <p class="hint">${esc(t("inviteHint"))}</p>
+        ${!isLeader() ? "" : ui.confirm === "newinvite"
+          ? `<p class="error" role="alert">${esc(t("newInviteConfirm"))}</p>${errAt("newinvite")}<button class="ghost danger" data-act="newinvite-yes" data-fk="newinvite-yes">${esc(t("newInviteYes"))}</button> ${cancelBtn}`
+          : `<p><button class="ghost" data-act="newinvite" data-fk="newinvite">${esc(t("newInvite"))}</button></p>${ui.flash === "newinvite" ? `<p class="hint" role="status">${esc(t("newInviteDone"))}</p>` : ""}`}
       </section>
       <section class="round">
         <header class="round-head"><h2>${esc(t("players"))}</h2></header>
         <ul class="people">
-          ${players().map((pl) => `<li>${pl.me ? `<strong>${esc(pl.name)}</strong>` : esc(pl.name)}${pl.leader ? `<small>${esc(t("leader"))}</small>` : ""}${pl.bot ? `<small>${esc(botNote(pl.bot))}</small>` : ""}</li>`).join("")}
+          ${players().map((pl) => `<li><bdi>${pl.me ? `<strong>${esc(pl.name)}</strong>` : esc(pl.name)}</bdi>${pl.leader ? `<small>${esc(t("leader"))}</small>` : ""}${pl.bot ? `<small>${esc(botNote(pl.bot))}</small>` : ""}${removeBtn(pl)}${removeBox(pl)}</li>`).join("")}
         </ul>
       </section>
       <section class="round">
@@ -450,7 +473,7 @@
         <p><button class="ghost" data-act="show-code" data-fk="show-code">${esc(t(ui.showCode ? "hideCode" : "showCode"))}</button></p>
         <p><button class="ghost" data-act="home" data-fk="home">${esc(t("moreGroups"))}</button></p>
         ${ui.confirm === "leave"
-          ? `<p class="error" role="alert">${esc(t("leaveConfirm"))}</p><button class="ghost danger" data-act="leave-yes" data-fk="leave-yes">${esc(t("leaveYes"))}</button> <button class="ghost" data-act="confirm-no" data-fk="confirm-no">${esc(t("cancel"))}</button>`
+          ? `<p class="error" role="alert">${esc(t("leaveConfirm"))}</p>${errAt("leave")}<button class="ghost danger" data-act="leave-yes" data-fk="leave-yes">${esc(t("leaveYes"))}</button> <button class="ghost" data-act="confirm-no" data-fk="confirm-no">${esc(t("cancel"))}</button>`
           : `<p><button class="ghost" data-act="leave" data-fk="leave">${esc(t("leave"))}</button></p>`}
         ${ui.confirm === "signout"
           ? `<p class="error" role="alert">${esc(t("signOutHint"))}</p><button class="ghost danger" data-act="signout-yes" data-fk="signout-yes">${esc(t("signOutYes"))}</button> <button class="ghost" data-act="confirm-no" data-fk="confirm-no">${esc(t("cancel"))}</button>`
@@ -467,7 +490,7 @@
       : ui.tab === "group" ? "" : `<p class="groupname">${esc(G.group.name)}</p>`;
     return `
       ${header()}
-      <main id="main" tabindex="-1" class="wrap">${switcher}${ui.tab === "tips" ? tipsView() : ui.tab === "rank" ? rankView() : groupView()}</main>
+      <main id="main" tabindex="-1" class="wrap">${ui.loadError ? `<p class="hint" role="status">${esc(t("stale"))}</p>` : ""}${switcher}${ui.tab === "tips" ? tipsView() : ui.tab === "rank" ? rankView() : groupView()}</main>
       <nav class="bottom">
         ${tabs.map(([id, label]) => `<button data-act="tab" data-tab="${id}" data-fk="tab-${id}" aria-current="${ui.tab === id ? "page" : "false"}">${esc(t(label))}</button>`).join("")}
       </nav>`;
@@ -476,10 +499,10 @@
   function screen() {
     if (!Api.ready()) return plain(t("notReady"));
     if (!L.code) return welcome();
-    if (!me) return plain(ui.loadError ? t("err_net") : t("loading"), ui.loadError ? `<button class="ghost" data-act="reload" data-fk="reload">${esc(t("retry"))}</button>` : "");
+    if (!me) return plain(ui.loadError ? t("err_" + ui.loadError) : t("loading"), ui.loadError ? `<button class="ghost" data-act="reload" data-fk="reload">${esc(t("retry"))}</button>` : "");
     if (ui.newCode) return codeScreen();
     if (ui.screen === "home" || !me.groups.length) return home();
-    if (!G) return plain(ui.loadError ? t("err_net") : t("loading"), ui.loadError ? `<button class="ghost" data-act="reload" data-fk="reload">${esc(t("retry"))}</button>` : "");
+    if (!G) return plain(ui.loadError ? t("err_" + ui.loadError) : t("loading"), ui.loadError ? `<button class="ghost" data-act="reload" data-fk="reload">${esc(t("retry"))}</button>` : "");
     return main();
   }
 
@@ -506,8 +529,10 @@
   async function run(fn) {
     if (ui.busy) return;
     ui.busy = true; ui.error = "";
+    app.setAttribute("aria-busy", "true");
     try { await fn(); } catch (e) { ui.error = errText(e); }
     ui.busy = false;
+    app.removeAttribute("aria-busy");
     redraw();
   }
   const draftOf = (el) => { const box = el.closest("[data-draft]"); return box ? (box.dataset.draft === "new" ? ui.newG : ui.editG) : null; };
@@ -515,14 +540,16 @@
 
   const actions = {
     uilang(d) { L.uiLang = d.lang; save(); },
-    tab(d) { ui.tab = d.tab; ui.error = ""; ui.confirm = ""; ui.flash = ""; writeHash(true); window.scrollTo(0, 0); },
+    tab(d) { ui.tab = d.tab; ui.error = ""; ui.tipError = null; ui.confirm = ""; ui.flash = ""; writeHash(true); window.scrollTo(0, 0); },
     mode(d) { ui.mode = d.mode; writeHash(true); },
     "signin-toggle"() { ui.signin = !ui.signin; ui.error = ""; },
     "code-done"() { ui.newCode = false; window.scrollTo(0, 0); },
     "show-code"() { ui.showCode = !ui.showCode; },
     home() { ui.screen = "home"; ui.error = ""; window.scrollTo(0, 0); },
     "home-back"() { ui.screen = ""; ui.error = ""; },
-    leave() { ui.confirm = "leave"; ui.focus = "confirm-no"; },
+    leave() { ui.confirm = "leave"; ui.error = ""; ui.focus = "confirm-no"; },
+    newinvite() { ui.confirm = "newinvite"; ui.error = ""; ui.flash = ""; ui.focus = "confirm-no"; },
+    remove(d) { ui.confirm = "remove:" + d.player; ui.error = ""; ui.flash = ""; ui.focus = "confirm-no"; },
     signout() { ui.confirm = "signout"; ui.focus = "confirm-no"; },
     "confirm-no"() { ui.focus = ui.confirm; ui.confirm = ""; },
     "signout-yes"() { L.code = ""; L.groupId = ""; save(); me = null; G = null; ui.confirm = ""; ui.showCode = false; ui.tab = "tips"; },
@@ -535,7 +562,15 @@
     },
     copy(d) {
       const done = () => { ui.flash = d.key; redraw(); setTimeout(() => { if (ui.flash === d.key) { ui.flash = ""; render(); } }, 2000); };
-      try { navigator.clipboard.writeText(d.text).then(done, () => {}); } catch {}
+      // Kopieren nicht erlaubt oder nicht möglich: den Text markieren, damit man ihn von Hand kopieren kann
+      const manual = () => {
+        ui.flash = d.key + "!"; redraw();
+        const btn = app.querySelector(`[data-act="copy"][data-key="${CSS.escape(d.key)}"]`), code = btn && btn.closest(".codebox").querySelector("code");
+        if (code) getSelection().selectAllChildren(code);
+      };
+      let p;
+      try { p = navigator.clipboard.writeText(d.text); } catch { p = Promise.reject(); }
+      p.then(done, manual);
     },
     "cat-toggle"(d, el) {
       const g = draftOf(el), cat = C.CATEGORIES.find((c) => c.id === d.cat);
@@ -548,13 +583,16 @@
       const mine = r.tips[G.me] || (r.tips[G.me] = {});
       const before = mine[d.ev], side = before === d.side ? null : d.side;
       if (side) mine[d.ev] = side; else delete mine[d.ev];
-      ui.error = "";
-      Api.rpc("nd_set_tip", { p_code: L.code, p_group: G.group.id, p_event: d.ev, p_side: side }).catch(async (e) => {
-        if (before) mine[d.ev] = before; else delete mine[d.ev]; // Tipp kam nicht an: zurücknehmen
-        ui.error = errText(e);
-        if (e.code !== "net") await loadGroup(G.group.id);
+      ui.error = ""; ui.tipError = null;
+      const gid = G.group.id, code = L.code;
+      tipsInFlight++;
+      // nacheinander senden: bei schnellem Umentscheiden gilt in der Datenbank der zuletzt gewählte Tipp
+      tipChain = tipChain.then(() => Api.rpc("nd_set_tip", { p_code: code, p_group: gid, p_event: d.ev, p_side: side })).catch(async (e) => {
+        if ((mine[d.ev] || null) === side) { if (before) mine[d.ev] = before; else delete mine[d.ev]; } // Tipp kam nicht an: zurücknehmen
+        ui.tipError = { ev: d.ev, text: errText(e) };
+        if (e.code !== "net" && G && G.group.id === gid) await loadGroup(gid);
         redraw();
-      });
+      }).finally(() => { tipsInFlight--; });
     },
     create() {
       run(async () => {
@@ -572,6 +610,20 @@
         ui.editG = null;
         await loadGroup(G.group.id);
         ui.flash = "saved";
+      });
+    },
+    "newinvite-yes"() {
+      run(async () => {
+        await Api.rpc("nd_new_invite", { p_code: L.code, p_group: G.group.id });
+        await loadGroup(G.group.id);
+        ui.confirm = ""; ui.flash = "newinvite"; ui.focus = "newinvite";
+      });
+    },
+    "remove-yes"(d) {
+      run(async () => {
+        await Api.rpc("nd_remove_member", { p_code: L.code, p_group: G.group.id, p_player: d.player });
+        await loadGroup(G.group.id);
+        ui.confirm = ""; ui.flash = "newinvite"; ui.focus = "newinvite";
       });
     },
     "leave-yes"() {
@@ -643,7 +695,7 @@
     if (f === "count") {
       g.counts[el.dataset.mode] = Math.min(C.MODES[el.dataset.mode].maxEvents, Math.max(1, +el.value));
       const out = el.closest("label").querySelector("[data-count]");
-      if (out) out.textContent = t("countLine", { mode: t(el.dataset.mode), n: g.counts[el.dataset.mode] });
+      if (out) out.textContent = countLine(el.dataset.mode, g.counts[el.dataset.mode]);
     }
   });
   app.addEventListener("change", (e) => {
@@ -657,12 +709,16 @@
     if (f !== "gname" && f !== "count") redraw();
   });
   app.addEventListener("focusout", () => { if (pending) setTimeout(render, 0); });
+  app.addEventListener("toggle", (e) => { if (e.target.matches && e.target.matches("[data-more]")) ui.moreOpen = e.target.open; }, true);
 
   // jede Minute den Countdown auffrischen; alle fünf Minuten und beim Zurückkehren neue Daten holen
   setInterval(() => { if (Date.now() - lastLoad > 5 * 60 * 1000) refresh(); else if (G && !ui.busy) render(); }, 60 * 1000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastLoad > 60 * 1000) refresh(); });
 
   window.addEventListener("popstate", () => { readHash(); redraw(); });
+  // Verbindung weg: sofort sagen, dass der Stand veraltet sein kann; Verbindung wieder da: neu laden
+  window.addEventListener("offline", () => { if (G) { ui.loadError = "net"; render(); } });
+  window.addEventListener("online", () => { if (!me && L.code) boot(); else refresh(); });
 
   boot();
 })();
