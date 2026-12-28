@@ -70,6 +70,8 @@ function dbStore(w) {
     upsertRound: (r) => w.admin("insert into rounds (id, mode, starts, ends, tip_close) values ($1,$2,$3,$4,$5::timestamptz) on conflict (id) do nothing", [r.id, r.mode, r.starts, r.ends, r.tip_close]),
     roundEvents: async (id) => (await w.admin("select id, key, lang, sub, statement, to_char(deadline, 'YYYY-MM-DD') deadline, prob, rationale, criterion, round_id from events where round_id = $1", [id])).rows,
     insertEvents: async (rows) => { for (const e of rows) await w.admin(`insert into events (${cols.join(",")}) values (${cols.map((_, i) => "$" + (i + 1)).join(",")}) on conflict do nothing`, cols.map((c) => e[c])); },
+    roundDraws: async (id) => (await w.admin("select event_ids from draws where round_id = $1", [id])).rows.flatMap((d) => d.event_ids),
+    deleteEvents: async (keys) => { await w.admin("delete from events where key = any ($1)", [keys]); },
     dueEvents: async (today) => (await w.admin("select id, key, round_id, sub, statement, to_char(deadline, 'YYYY-MM-DD') deadline, criterion from nd_due_events($1::date)", [today])).rows,
     async setOutcome(key, fields, whys) {
       for (const lang of ["de", "en"]) {
@@ -142,4 +144,57 @@ test("Auswertung: nur gezogene Ereignisse, Ja/Nein nur mit Suchtreffer, sonst sp
   await P.resolveDue({ ask: ai.ask, store, now: day("2026-12-14"), log: () => {} }); // Frist vorbei
   rows = (await w.admin("select outcome, count(*)::int n from events where outcome is not null group by outcome order by outcome")).rows;
   assert.deepEqual(rows, [{ outcome: "void", n: 4 }, { outcome: "yes", n: 2 }]);
+});
+
+test("Doppelungen: dasselbe Ereignis in anderen Worten wird erkannt, verschiedene Ereignisse nicht", () => {
+  assert.ok(P.similar("Die Academy gibt die Oscar-Nominierungen für die 99. Verleihung am 21.01.2027 bekannt.", "Die Academy gibt die Nominierungen für die 99. Oscars am 21.01.2027 bekannt."));
+  assert.ok(!P.similar("Bayern München gewinnt am 09.01.2027 gegen Borussia Dortmund.", "RB Leipzig gewinnt am 09.01.2027 gegen den VfB Stuttgart."));
+  assert.ok(!P.similar("Der DAX schließt am 30.12.2026 über 27.001,67 Punkten.", "Der DAX schließt am 30.12.2026 im Xetra-Handel über dem Schlussstand vom 23.12.2026 von 26.305,62 Punkten."));
+});
+
+test("Zwei Themen liefern dasselbe: Es kommt nur einmal in den Pool", async () => {
+  const w = await createDb();
+  const now = day("2026-12-28");
+  const period = Core.period("week", now);
+  const ai = fakeAi(period); // antwortet für jedes Thema mit denselben Aussagen
+  await P.generateRound({ ask: ai.ask, store: dbStore(w), period, now, log: () => {}, subs: ["ku-film", "ku-preise"] });
+  const rows = (await w.admin("select lang, count(*)::int n from events group by lang order by lang")).rows;
+  assert.deepEqual(rows, [{ lang: "de", n: 4 }, { lang: "en", n: 4 }]);
+});
+
+test("Aufräumen: Doppelungen zwischen Themen verschwinden aus dem Pool, Gezogenes bleibt", async () => {
+  const w = await createDb();
+  const now = day("2026-12-28");
+  const period = Core.period("week", now);
+  await w.seedRound(period.id, "week", 24, { subs: ["pol-de", "te-ki"], perSub: 5 }); // Testaussagen beider Themen gleichen sich
+  await w.rpc("nd_register", { p_name: "Anna", p_code: code(0) });
+  const g = await w.rpc("nd_create_group", { p_code: code(0), p_name: "G", p_lang: "de", p_subs: ["te-ki"], p_counts: { week: 2 }, p_bots: false });
+  const drawn = (await w.rpc("nd_group_state", { p_code: code(0), p_group: g.id })).rounds[0].events.map((e) => e.id);
+  assert.equal(drawn.length, 2);
+
+  const ai = fakeAi(period);
+  await P.generateRound({ ask: ai.ask, store: dbStore(w), period, now, log: () => {}, subs: [] });
+  const left = (await w.admin("select id, lang, sub from events order by id")).rows;
+  assert.equal(left.filter((e) => e.sub === "pol-de").length, 10); // zuerst da, bleibt in beiden Sprachen
+  assert.deepEqual(left.filter((e) => e.sub === "te-ki" && e.lang === "de").map((e) => e.id).sort(), drawn.slice().sort()); // nur Gezogenes bleibt
+  assert.equal(left.filter((e) => e.sub === "te-ki" && e.lang === "en").length, 2);
+  assert.equal(ai.calls.length, 0);
+});
+
+test("Jahresrunde: höchstens zwei frühe Stichtage je Thema, Nummern schließen an Vorhandenes an", async () => {
+  const period = Core.period("year", day("2027-01-02"));
+  const names = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrott", "Golf"];
+  const ask = async (req) => {
+    if (req.system.includes("Ereignis-Redaktion")) {
+      assert.match(req.prompt, /Jahresrunde: Verteile die Stichtage/);
+      assert.match(req.prompt, /Schon vergeben und anders/);
+      return { text: JSON.stringify(names.map((n, i) => ({ statement: `Die Mannschaft ${n} wird in dieser Saison Meister ihrer Liga`, deadline: i < 4 ? "2027-01-20" : "2027-09-01", probability: 30, rationale: "r", criterion: "c", source_url: "" }))), sources: [] };
+    }
+    return { text: JSON.stringify([1, 2, 3, 4, 5].map((nr) => ({ nr, ok: true }))), sources: [] };
+  };
+  const { events, stats } = await P.generateSub({ ask, period, sub: "sp-fussball", count: 10, now: day("2027-01-02"), avoid: ["Schon vergeben und anders formuliert bis zum Jahresende"], startNo: 7 });
+  assert.equal(events.filter((e) => e.deadline === "2027-01-20").length, 2);
+  assert.equal(events.filter((e) => e.deadline === "2027-09-01").length, 3);
+  assert.equal(stats.ruleRejected, 2);
+  assert.deepEqual(events.map((e) => e.id.split("|").pop()), ["8", "9", "10", "11", "12"]);
 });

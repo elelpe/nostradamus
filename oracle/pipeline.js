@@ -66,14 +66,34 @@ function matchSource(url, sources) {
 }
 const norm = (s) => s.toLowerCase().replace(/[^a-z0-9äöüß ]/g, "").replace(/\s+/g, " ").slice(0, 60);
 
+// Betreffen zwei Aussagen dasselbe Ereignis? Vergleich der Wortstämme (erste fünf Buchstaben) und Zahlen.
+function stems(s) {
+  return new Set(String(s || "").toLowerCase().split(/[^a-z0-9äöüß]+/).filter((w) => w.length > 3 || /^\d+$/.test(w)).map((w) => (/^\d+$/.test(w) ? w : w.slice(0, 5))));
+}
+function similar(a, b) {
+  const x = stems(a), y = stems(b);
+  if (x.size < 3 || y.size < 3) return false;
+  let both = 0;
+  for (const w of x) if (y.has(w)) both++;
+  return both / (x.size + y.size - both) >= 0.6;
+}
+
+// Jahresrunde: Die Stichtage sollen sich über das Jahr verteilen. Je Unterkategorie dürfen sich
+// höchstens EARLY_MAX Ereignisse in den ersten EARLY_DAYS Tagen entscheiden.
+const EARLY_DAYS = 60, EARLY_MAX = 2;
+const earlyCutoff = (period) => (period.mode === "year" ? Core.ymd(Core.addDays(Core.parseYmd(period.start), EARLY_DAYS)) : "");
+
 // ---- 1. Erzeugen ----------------------------------------------------------------------------------
 const GEN_SYSTEM =
   "Du bist die Ereignis-Redaktion des Tippspiels „Nostradamus“. Du recherchierst mit der Websuche aktuelle Meldungen und " +
   "feste Termine, formulierst daraus Ja/Nein-Vorhersagen über kommende, öffentlich nachprüfbare Ereignisse und schätzt deren " +
   "Eintrittswahrscheinlichkeit nüchtern und kalibriert. Deine Antwort endet mit gültigem JSON ohne Markdown.";
 
-function genPrompt({ period, sub, count, now }) {
+function genPrompt({ period, sub, count, now, avoid = [] }) {
   const [subName, hint] = Oracle.SUB_HINT[sub];
+  const cutoff = earlyCutoff(period);
+  const spread = cutoff ? `\n9. Dies ist eine Jahresrunde: Verteile die Stichtage über das ganze Jahr. Höchstens ${EARLY_MAX} Vorhersagen dürfen sich vor dem ${de(cutoff)} entscheiden; die übrigen betreffen Ereignisse im Frühjahr, Sommer, Herbst und zum Jahresende (Meisterschaften, Wahlen, Jahresbilanzen, angekündigte Starts, Rekorde und Schwellenwerte im Jahresverlauf).` : "";
+  const taken = avoid.length ? `\n\nDiese Vorhersagen gibt es in der Runde schon. Formuliere nichts, was dasselbe Ereignis betrifft:\n${avoid.slice(-40).map((s) => "- " + s).join("\n")}` : "";
   return `${todayLine(now)}
 Runde: ${roundLine(period)}
 Kategorie: ${Oracle.CAT_NAME[Core.categoryOf(sub)]} › ${subName} (${hint})
@@ -87,17 +107,19 @@ Regeln:
 4. „probability“ ist die Wahrscheinlichkeit in Prozent (5 bis 95), dass die Aussage wahr wird. Schätze ehrlich und nutze Erfahrungswerte: Favoriten gewinnen nicht immer, Angekündigtes verzögert sich oft, und die meisten Überraschungen bleiben aus. Mische wahrscheinliche, offene und unwahrscheinliche Vorhersagen.
 5. Tabu sind Todesfälle, Gewalt, Kriegshandlungen, Anschläge, Unglücke, Naturkatastrophen, Krankheiten einzelner Personen und Spekulationen über das Privatleben.
 6. Stütze dich nur auf das, was die Suche ergeben hat. Erfinde keine Termine und keine Fakten. Findest du zu wenig Belastbares, liefere lieber weniger Vorhersagen.
-7. Jede Vorhersage ist für sich verständlich. Keine zwei Vorhersagen zum selben Ereignis.
-8. Schreibe „statement“, „rationale“ und „criterion“ auf Deutsch.
+7. Jede Vorhersage ist für sich verständlich. Keine zwei Vorhersagen zum selben Ereignis. Bleibe eng bei dieser Unterkategorie.
+8. Keine Vorhersagen darüber, ob ein fest angesetzter Termin, Wettkampf oder eine Veranstaltung planmäßig stattfindet, beginnt oder endet, und keine darüber, ob eine Behörde ihre Zahlen am angekündigten Tag veröffentlicht. Vorherzusagen ist das Ergebnis, nicht der Kalender.${spread}
+10. Schreibe „statement“, „rationale“ und „criterion“ auf Deutsch.
 
 Antworte am Ende mit einem JSON-Array. Jedes Element:
 {"statement": "…", "deadline": "JJJJ-MM-TT", "probability": 35, "rationale": "ein bis zwei Sätze, warum diese Wahrscheinlichkeit", "criterion": "woran man das Ergebnis erkennt", "source_url": "Adresse des Suchtreffers, auf den du dich stützt, unverändert übernommen, sonst leer"}
-Verwende innerhalb der Texte keine doppelten Anführungszeichen.`;
+Verwende innerhalb der Texte keine doppelten Anführungszeichen.${taken}`;
 }
 
 const CHECK_SYSTEM =
   "Du bist die strenge Schlussredaktion des Tippspiels „Nostradamus“. Du prüfst Vorhersagen, bevor sie ungesehen " +
-  "veröffentlicht werden, und lässt im Zweifel durchfallen. Du antwortest ausschließlich mit gültigem JSON.";
+  "veröffentlicht werden, und lässt im Zweifel durchfallen. Durchfallen lässt du auch Vorhersagen, die nur fragen, ob ein fest angesetzter Termin oder eine " +
+  "Veranstaltung planmäßig stattfindet, beginnt oder endet. Du antwortest ausschließlich mit gültigem JSON.";
 
 const TRANSLATE_SYSTEM =
   "Du übersetzt Vorhersagen eines Tippspiels vom Deutschen ins Englische: genau, natürlich, ohne etwas hinzuzufügen oder " +
@@ -110,15 +132,20 @@ ${JSON.stringify(events.map((e, i) => ({ nr: i + 1, statement: e.statement, rati
 }
 
 // Deutsche Pool-Ereignisse einer Unterkategorie: suchen und entwerfen → Regelprüfung → KI-Selbstprüfung
-async function generateSub({ ask, period, sub, count, now }) {
+// avoid: Aussagen, die es in der Runde schon gibt (auch aus anderen Unterkategorien); startNo: höchste vergebene Nummer;
+// earlyHave: so viele frühe Ereignisse hat die Unterkategorie schon (nur Jahresrunde)
+async function generateSub({ ask, period, sub, count, now, avoid = [], startNo = 0, earlyHave = 0 }) {
+  const cutoff = earlyCutoff(period);
+  let early = earlyHave;
   const stats = { drafted: 0, ruleRejected: 0, checkRejected: 0 };
-  const { json, sources } = await askJson(ask, { system: GEN_SYSTEM, prompt: genPrompt({ period, sub, count: count + 2, now }), searches: SEARCHES.generate, maxTokens: 8000 });
+  const { json, sources } = await askJson(ask, { system: GEN_SYSTEM, prompt: genPrompt({ period, sub, count: count + 2, now, avoid }), searches: SEARCHES.generate, maxTokens: 8000 });
   const drafts = [], seen = new Set();
   for (const raw of Array.isArray(json) ? json : []) {
     stats.drafted++;
     const v = Core.validateEvent(raw, period);
     const key = v.ok ? norm(v.event.statement) : "";
-    if (!v.ok || seen.has(key)) { stats.ruleRejected++; continue; }
+    if (!v.ok || seen.has(key) || avoid.some((s) => similar(s, v.event.statement))) { stats.ruleRejected++; continue; }
+    if (cutoff && v.event.deadline < cutoff && ++early > EARLY_MAX) { stats.ruleRejected++; continue; }
     seen.add(key);
     const src = matchSource(raw.source_url, sources);
     drafts.push({ statement: v.event.statement, deadline: v.event.deadline, prob: v.event.prob, rationale: v.event.rationale, criterion: v.event.criterion,
@@ -135,7 +162,7 @@ async function generateSub({ ask, period, sub, count, now }) {
     const v = verdicts.find((x) => Number(x.nr) === i + 1);
     if (!v || v.ok !== true) { stats.checkRejected++; return; }
     if (events.length >= count) return;
-    const n = events.length + 1;
+    const n = startNo + events.length + 1;
     events.push({ ...d, prob: Number.isFinite(Number(v.probability)) ? Core.clampProb(v.probability) : d.prob,
       id: `${period.id}|de|${sub}|${n}`, key: `${period.id}|${sub}|${n}`, round_id: period.id, lang: "de", sub });
   });
@@ -160,22 +187,52 @@ async function parallel(items, limit, fn) {
   await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => { while (queue.length) await fn(queue.shift()); }));
 }
 
+// Räumt den Pool einer Runde auf, bevor er ergänzt wird: Doppelungen zwischen Unterkategorien und (Jahresrunde)
+// zu viele frühe Stichtage. Gelöscht wird nur, was noch keine Gruppe gezogen hat.
+async function prune({ store, period, have, log }) {
+  if (!store.roundDraws || !store.deleteEvents) return have;
+  const keyOf = new Map(have.map((e) => [e.id, e.key]));
+  const drawn = new Set((await store.roundDraws(period.id)).map((id) => keyOf.get(id)));
+  const cutoff = earlyCutoff(period), kept = [], early = {}, gone = [];
+  for (const e of have.filter((x) => x.lang === "de").sort((x, y) => (x.id < y.id ? -1 : 1))) {
+    const isEarly = cutoff && e.deadline < cutoff;
+    const drop = kept.some((k) => k.sub !== e.sub && similar(k.statement, e.statement)) || (isEarly && (early[e.sub] || 0) >= EARLY_MAX);
+    if (drop && !drawn.has(e.key)) { gone.push(e.key); continue; }
+    kept.push(e);
+    if (isEarly) early[e.sub] = (early[e.sub] || 0) + 1;
+  }
+  if (!gone.length) return have;
+  await store.deleteEvents(gone);
+  log(`${period.id}: ${gone.length} Ereignisse aus dem Pool entfernt (Doppelungen oder zu früher Stichtag)`);
+  return have.filter((e) => !gone.includes(e.key));
+}
+
 async function generateRound({ ask, store, period, now, log, subs = Core.ALL_SUBS }) {
   await store.upsertRound({ id: period.id, mode: period.mode, starts: period.start, ends: period.end, tip_close: `${period.tipClose} 00:00:00 Europe/Berlin` });
-  const have = await store.roundEvents(period.id);
-  const perSub = Core.MODES[period.mode].perSub;
+  let have = await store.roundEvents(period.id);
+  try { have = await prune({ store, period, have, log }); }
+  catch (e) { log(`${period.id}: Aufräumen übersprungen (${String(e.message || e).slice(0, 200)})`); have = await store.roundEvents(period.id); }
+  const perSub = Core.MODES[period.mode].perSub, cutoff = earlyCutoff(period);
+  const taken = have.filter((e) => e.lang === "de").map((e) => e.statement); // wächst während des Laufs
   await parallel(subs, 4, async (sub) => {
     try {
-      let german = have.filter((e) => e.sub === sub && e.lang === "de");
-      if (!german.length) {
-        const { events, stats } = await generateSub({ ask, period, sub, count: perSub, now });
-        log(`${period.id} ${sub}: ${events.length} Ereignisse (entworfen ${stats.drafted}, Regeln −${stats.ruleRejected}, Prüfung −${stats.checkRejected})`);
-        if (!events.length) return;
-        await store.insertEvents(events);
-        german = events;
+      const german = have.filter((e) => e.sub === sub && e.lang === "de");
+      // Auffüllen, wenn die Unterkategorie leer ist oder weniger als die Hälfte des Solls hat
+      const need = german.length < Math.ceil(perSub / 2) ? perSub - german.length : 0;
+      if (need) {
+        const startNo = Math.max(0, ...german.map((e) => Number(e.id.split("|").pop()) || 0));
+        const earlyHave = cutoff ? german.filter((e) => e.deadline < cutoff).length : 0;
+        const { events, stats } = await generateSub({ ask, period, sub, count: need, now, avoid: taken.slice(), startNo, earlyHave });
+        // Läuft parallel: was inzwischen eine andere Unterkategorie geliefert hat, zählt ebenfalls als vergeben
+        const fresh = events.filter((e) => !taken.some((s) => similar(s, e.statement)));
+        taken.push(...fresh.map((e) => e.statement));
+        log(`${period.id} ${sub}: ${fresh.length} Ereignisse (entworfen ${stats.drafted}, Regeln −${stats.ruleRejected}, Prüfung −${stats.checkRejected}, doppelt −${events.length - fresh.length})`);
+        if (fresh.length) await store.insertEvents(fresh);
+        german.push(...fresh);
       }
-      if (!have.some((e) => e.sub === sub && e.lang === "en")) {
-        const english = await translateSub({ ask, events: german });
+      const untranslated = german.filter((g) => !have.some((e) => e.lang === "en" && e.key === g.key));
+      if (untranslated.length) {
+        const english = await translateSub({ ask, events: untranslated });
         if (english.length) await store.insertEvents(english);
         log(`${period.id} ${sub}: ${english.length} übersetzt`);
       }
@@ -250,4 +307,4 @@ async function run({ ask, store, now = Core.wallClock(), log = console.log, only
   if (!only || only === "resolve") log(`Auswertung: ${await resolveDue({ ask, store, now, log })} fällige Ereignisse`);
 }
 
-module.exports = { targets, generateSub, translateSub, generateRound, resolveBatch, resolveDue, run, matchSource, genPrompt, resolvePrompt };
+module.exports = { targets, generateSub, translateSub, generateRound, resolveBatch, resolveDue, run, matchSource, genPrompt, resolvePrompt, similar };

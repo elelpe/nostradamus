@@ -29,6 +29,12 @@ function createStore({ url = process.env.SUPABASE_URL, key = process.env.SUPABAS
     upsertRound: (round) => call("POST", "rounds?on_conflict=id", round, "resolution=merge-duplicates"),
     roundEvents: (roundId) => call("GET", `events?round_id=eq.${q(roundId)}&select=id,key,lang,sub,statement,deadline,prob,rationale,criterion,source_title,source_url,round_id`),
     insertEvents: (rows) => call("POST", "events?on_conflict=id", rows, "resolution=ignore-duplicates"),
+    // Kennungen aller Ereignisse, die Gruppen in dieser Runde gezogen haben
+    roundDraws: async (roundId) => (await call("GET", `draws?round_id=eq.${q(roundId)}&select=event_ids`)).flatMap((d) => d.event_ids),
+    // Löscht beide Sprachfassungen
+    async deleteEvents(keys) {
+      for (let i = 0; i < keys.length; i += 20) await call("DELETE", `events?key=in.(${keys.slice(i, i + 20).map((k) => q(JSON.stringify(k))).join(",")})`);
+    },
     dueEvents: (today) => call("POST", "rpc/nd_due_events", { p_today: today }),
     // fields gilt für beide Sprachfassungen; whys = { de, en } setzt die Begründung je Sprache
     async setOutcome(eventKey, fields, whys) {
