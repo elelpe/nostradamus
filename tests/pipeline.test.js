@@ -146,6 +146,42 @@ test("Auswertung: nur gezogene Ereignisse, Ja/Nein nur mit Suchtreffer, sonst sp
   assert.deepEqual(rows, [{ outcome: "void", n: 4 }, { outcome: "yes", n: 2 }]);
 });
 
+test("Auswertung: fällt die KI aus oder antwortet lückenhaft, wird nichts annulliert und der Fehler gezählt", async () => {
+  const w = await createDb();
+  await w.rpc("nd_register", { p_name: "Anna", p_code: code(0) });
+  await w.rpc("nd_create_group", { p_code: code(0), p_name: "G", p_lang: "de", p_subs: ["pol-de"], p_counts: { week: 3 }, p_bots: false });
+  await w.seedRound("week:2026-W50", "week", 24, { subs: ["pol-de"], perSub: 5 });
+  await w.rpc("nd_group_state", { p_code: code(0), p_group: (await w.admin("select id from groups")).rows[0].id }); // zieht
+  await w.admin("update events set deadline = '2026-12-01'"); // Frist längst vorbei
+  await w.admin("update rounds set tip_close = now() - interval '1 day'");
+  const store = dbStore(w), now = day("2026-12-20"), log = [];
+  const touched = async () => (await w.admin("select count(*)::int n from events where outcome is not null or last_try is not null")).rows[0].n;
+
+  // 1. Die KI ist nicht erreichbar (zum Beispiel Guthaben aufgebraucht)
+  let stats = {};
+  await P.resolveDue({ ask: async () => { throw new Error("400 credit balance too low"); }, store, now, log: (m) => log.push(m), stats });
+  assert.equal(stats.failed, 3);
+  assert.equal(await touched(), 0); // nichts annulliert, am selben Tag erneut versuchbar
+  assert.ok(log.some((m) => m.includes("FEHLER")));
+
+  // 2. Die Antwort ist lückenhaft: null, nur ein Ereignis mit Urteil
+  stats = {};
+  await P.resolveDue({ ask: async () => ({ text: JSON.stringify([null, { nr: 2, outcome: "unknown" }]), sources: [] }), store, now, log: () => {}, stats });
+  assert.equal(stats.failed, 2);
+  assert.deepEqual((await w.admin("select outcome, count(*)::int n from events where outcome is not null group by outcome")).rows, [{ outcome: "void", n: 2 }]); // nur das beantwortete, beide Sprachen
+
+  // 3. Die Datenbank fällt beim Speichern aus: der Lauf bricht nicht ab, die übrigen bleiben fällig
+  stats = {};
+  const broken = { ...store, setOutcome: async () => { throw new Error("503"); } };
+  const all = async (req) => ({ text: JSON.stringify((req.prompt.match(/^\d+\. „/gm) || []).map((_, i) => ({ nr: i + 1, outcome: "unknown" }))), sources: [] });
+  await P.resolveDue({ ask: all, store: broken, now, log: () => {}, stats });
+  assert.equal(stats.failed, 2);
+  assert.equal((await w.admin("select count(*)::int n from events where outcome = 'void'")).rows[0].n, 2);
+
+  // run() meldet die Fehlerzahl weiter
+  assert.equal(await P.run({ ask: async () => { throw new Error("aus"); }, store, now, log: () => {}, only: "resolve" }), 2);
+});
+
 test("Doppelungen: dasselbe Ereignis in anderen Worten wird erkannt, verschiedene Ereignisse nicht", () => {
   assert.ok(P.similar("Die Academy gibt die Oscar-Nominierungen für die 99. Verleihung am 21.01.2027 bekannt.", "Die Academy gibt die Nominierungen für die 99. Oscars am 21.01.2027 bekannt."));
   assert.ok(!P.similar("Bayern München gewinnt am 09.01.2027 gegen Borussia Dortmund.", "RB Leipzig gewinnt am 09.01.2027 gegen den VfB Stuttgart."));

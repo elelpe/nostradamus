@@ -11,6 +11,7 @@ const pipeline = require("./pipeline.js");
 async function main() {
   const [what, ...rest] = process.argv.slice(2);
   const now = Core.wallClock();
+  let failures = 0;
   if (what === "probe") {
     const period = pipeline.targets(now).find((p) => p.mode === "week") || Core.openPeriod("week", now);
     for (const sub of rest.length ? rest : ["sp-fussball", "pol-konjunktur", "ku-film"]) {
@@ -21,12 +22,14 @@ async function main() {
     }
   } else {
     const { createStore } = require("./store.js");
-    await pipeline.run({ ask: claude.ask, store: createStore(), now, only: what });
+    failures = await pipeline.run({ ask: claude.ask, store: createStore(), now, only: what });
   }
   const u = claude.usage;
   // grobe Kosten nach Listenpreis des kleinen Modells; bei anderem Modell nur als Anhalt
   const cost = (u.input * 0.1 + u.output * 0.5) / 1e6 + u.searches * 0.01;
   console.log(`\nVerbrauch (${claude.MODEL}): ${u.calls} Aufrufe, ${u.input} + ${u.output} Tokens, ${u.searches} Suchen, etwa ${cost.toFixed(2)} Dollar`);
+  // Fehler sollen auffallen: GitHub meldet einen gescheiterten Lauf per E-Mail
+  if (failures) { console.error(`\n${failures} Fehler in diesem Lauf (siehe Zeilen mit FEHLER). Betroffenes wird beim nächsten Lauf erneut versucht.`); process.exitCode = 1; }
 }
 
 main().catch((e) => { console.error(String(e.message || e)); process.exit(1); });

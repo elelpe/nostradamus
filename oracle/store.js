@@ -39,7 +39,9 @@ function createStore({ url = process.env.SUPABASE_URL, key = process.env.SUPABAS
     // fields gilt für beide Sprachfassungen; whys = { de, en } setzt die Begründung je Sprache
     async setOutcome(eventKey, fields, whys) {
       if (!whys) return call("PATCH", `events?key=eq.${q(eventKey)}`, fields);
-      for (const lang of ["de", "en"]) await call("PATCH", `events?key=eq.${q(eventKey)}&lang=eq.${lang}`, { ...fields, outcome_why: whys[lang] || "" });
+      // Deutsch zuletzt: Fällige Ereignisse werden an der deutschen Fassung erkannt. Scheitert ein Schreiben
+      // dazwischen, ist das Ereignis beim nächsten Lauf wieder fällig und beide Fassungen werden nachgezogen.
+      for (const lang of ["en", "de"]) await call("PATCH", `events?key=eq.${q(eventKey)}&lang=eq.${lang}`, { ...fields, outcome_why: whys[lang] || "" });
     },
   };
 }

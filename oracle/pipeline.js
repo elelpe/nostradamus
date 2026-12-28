@@ -228,6 +228,7 @@ async function generateRound({ ask, store, period, now, log, subs = Core.ALL_SUB
   catch (e) { log(`${period.id}: Aufräumen übersprungen (${String(e.message || e).slice(0, 200)})`); have = await store.roundEvents(period.id); }
   const perSub = Core.MODES[period.mode].perSub, cutoff = earlyCutoff(period);
   const taken = have.filter((e) => e.lang === "de").map((e) => e.statement); // wächst während des Laufs
+  let failed = 0;
   await parallel(subs, 4, async (sub) => {
     try {
       const german = have.filter((e) => e.sub === sub && e.lang === "de");
@@ -250,8 +251,9 @@ async function generateRound({ ask, store, period, now, log, subs = Core.ALL_SUB
         if (english.length) await store.insertEvents(english);
         log(`${period.id} ${sub}: ${english.length} übersetzt`);
       }
-    } catch (e) { log(`${period.id} ${sub}: FEHLER ${String(e.message || e).slice(0, 200)}`); }
+    } catch (e) { failed++; log(`${period.id} ${sub}: FEHLER ${String(e.message || e).slice(0, 200)}`); }
   });
+  return failed;
 }
 
 // ---- 2. Auswerten ---------------------------------------------------------------------------------
@@ -279,32 +281,43 @@ Verwende innerhalb der Texte keine doppelten Anführungszeichen.`;
 
 // Wertet die fälligen Ereignisse einer Unterkategorie gemeinsam aus. Ja oder Nein gilt nur mit einem
 // Suchtreffer als Beleg; sonst wird am nächsten Tag erneut gesucht und nach der Frist annulliert.
+// Annulliert wird nur, wenn die KI zu genau diesem Ereignis geantwortet hat. Fällt die KI aus (Guthaben leer,
+// Störung) oder fehlt ein Ereignis in der Antwort, bleibt es unberührt und ist beim nächsten Lauf wieder dran.
+// Gibt die Zahl der Ereignisse zurück, die nicht ausgewertet werden konnten.
 async function resolveBatch({ ask, store, events, now, log }) {
   const today = Core.ymd(now);
-  let verdicts = [], sources = [];
+  let verdicts, sources;
   try {
     const res = await askJson(ask, { system: RESOLVE_SYSTEM, prompt: resolvePrompt({ events, now }), searches: SEARCHES.resolve, maxTokens: 3000 });
-    verdicts = Array.isArray(res.json) ? res.json : [];
+    verdicts = (Array.isArray(res.json) ? res.json : []).filter((x) => x && typeof x === "object");
     sources = res.sources;
-  } catch (e) { log(`Auswertung ${events[0].sub}: FEHLER ${String(e.message || e).slice(0, 200)}`); }
-  for (const [i, ev] of events.entries()) {
-    const v = verdicts.find((x) => Number(x.nr) === i + 1) || {};
-    const src = matchSource(v.source_url, sources);
-    if ((v.outcome === "yes" || v.outcome === "no") && src && httpsOnly(src.url)) {
-      await store.setOutcome(ev.key, { outcome: v.outcome, outcome_title: `${host(src.url)}: ${src.title}`.slice(0, 200), outcome_url: src.url, last_try: today },
-        { de: String(v.why_de || "").slice(0, 300), en: String(v.why_en || "").slice(0, 300) });
-      log(`${ev.key}: ${v.outcome}`);
-    } else if (Core.isExpired(ev, now)) {
-      await store.setOutcome(ev.key, { outcome: "void", last_try: today }, { de: "", en: "" });
-      log(`${ev.key}: annulliert (kein Beleg)`);
-    } else {
-      await store.setOutcome(ev.key, { last_try: today }, null);
-      log(`${ev.key}: noch kein Beleg`);
-    }
+  } catch (e) {
+    log(`Auswertung ${events[0].sub}: FEHLER ${String(e.message || e).slice(0, 200)}`);
+    return events.length;
   }
+  let failed = 0;
+  for (const [i, ev] of events.entries()) {
+    const v = verdicts.find((x) => Number(x.nr) === i + 1);
+    if (!v || !["yes", "no", "unknown"].includes(v.outcome)) { failed++; log(`${ev.key}: FEHLER keine Antwort der KI zu diesem Ereignis`); continue; }
+    const src = matchSource(v.source_url, sources);
+    try {
+      if ((v.outcome === "yes" || v.outcome === "no") && src && httpsOnly(src.url)) {
+        await store.setOutcome(ev.key, { outcome: v.outcome, outcome_title: `${host(src.url)}: ${src.title}`.slice(0, 200), outcome_url: src.url, last_try: today },
+          { de: String(v.why_de || "").slice(0, 300), en: String(v.why_en || "").slice(0, 300) });
+        log(`${ev.key}: ${v.outcome}`);
+      } else if (Core.isExpired(ev, now)) {
+        await store.setOutcome(ev.key, { outcome: "void", last_try: today }, { de: "", en: "" });
+        log(`${ev.key}: annulliert (kein Beleg)`);
+      } else {
+        await store.setOutcome(ev.key, { last_try: today }, null);
+        log(`${ev.key}: noch kein Beleg`);
+      }
+    } catch (e) { failed++; log(`${ev.key}: FEHLER beim Speichern ${String(e.message || e).slice(0, 200)}`); }
+  }
+  return failed;
 }
 
-async function resolveDue({ ask, store, now, log }) {
+async function resolveDue({ ask, store, now, log, stats }) {
   const due = (await store.dueEvents(Core.ymd(now))).filter((e) => Core.isDue(e, now));
   const batches = new Map();
   for (const e of due) {
@@ -312,13 +325,22 @@ async function resolveDue({ ask, store, now, log }) {
     if (!batches.has(k)) batches.set(k, []);
     batches.get(k).push(e);
   }
-  await parallel([...batches.values()], 3, (events) => resolveBatch({ ask, store, events, now, log }));
+  let failed = 0;
+  await parallel([...batches.values()], 3, async (events) => { failed += await resolveBatch({ ask, store, events, now, log }); });
+  if (stats) stats.failed = failed;
   return due.length;
 }
 
+// Gibt die Zahl der Fehler zurück (Themen ohne Erzeugung, Ereignisse ohne Auswertung), damit der Lauf nicht still scheitert
 async function run({ ask, store, now = Core.wallClock(), log = console.log, only }) {
-  if (!only || only === "generate") for (const period of targets(now)) await generateRound({ ask, store, period, now, log });
-  if (!only || only === "resolve") log(`Auswertung: ${await resolveDue({ ask, store, now, log })} fällige Ereignisse`);
+  let failures = 0;
+  if (!only || only === "generate") for (const period of targets(now)) failures += await generateRound({ ask, store, period, now, log });
+  if (!only || only === "resolve") {
+    const stats = {};
+    log(`Auswertung: ${await resolveDue({ ask, store, now, log, stats })} fällige Ereignisse`);
+    failures += stats.failed;
+  }
+  return failures;
 }
 
 module.exports = { targets, generateSub, translateSub, generateRound, resolveBatch, resolveDue, run, matchSource, genPrompt, resolvePrompt, similar, calendarOnly, SURE };
