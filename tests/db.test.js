@@ -224,3 +224,24 @@ test("Ziehung wächst mit dem Pool, solange getippt werden kann; Gezogenes und T
   const late = (await w.rpc("nd_group_state", { p_code: code(0), p_group: w.group.id })).rounds[0].events.length;
   assert.equal(late, ids.length);
 });
+
+test("Sprachwechsel in offener Runde: die Runde bleibt in ihrer Sprache, kein Ereignis doppelt", async () => {
+  const w = await world();
+  await w.seedRound("week:2027-W02", "week", 24);
+  await w.rpc("nd_update_group", { p_code: code(0), p_group: w.group.id, p_name: "Runde 1", p_lang: "de", p_subs: SUBS, p_counts: { ...COUNTS, week: 3 }, p_bots: false });
+  const first = (await w.rpc("nd_group_state", { p_code: code(0), p_group: w.group.id })).rounds[0].events.map((e) => e.id);
+  assert.equal(first.length, 3);
+  await w.rpc("nd_update_group", { p_code: code(0), p_group: w.group.id, p_name: "Runde 1", p_lang: "en", p_subs: SUBS, p_counts: { ...COUNTS, week: 8 }, p_bots: false });
+  const ids = (await w.rpc("nd_group_state", { p_code: code(0), p_group: w.group.id })).rounds[0].events.map((e) => e.id);
+  assert.equal(ids.length, 8);
+  for (const id of first) assert.ok(ids.includes(id));
+  const rows = (await w.admin("select key, lang from events where id = any ($1)", [ids])).rows;
+  assert.equal(new Set(rows.map((r) => r.key)).size, 8); // acht verschiedene Vorhersagen
+  assert.deepEqual([...new Set(rows.map((r) => r.lang))], ["de"]); // begonnene Runde bleibt deutsch
+  // Eine neue Runde wird in der neuen Sprache gezogen
+  await w.seedRound("month:2027-02", "month", 24);
+  const st = await w.rpc("nd_group_state", { p_code: code(0), p_group: w.group.id });
+  const month = st.rounds.find((r) => r.id === "month:2027-02").events.map((e) => e.id);
+  const langs = (await w.admin("select distinct lang from events where id = any ($1)", [month])).rows.map((r) => r.lang);
+  assert.deepEqual(langs, ["en"]);
+});
