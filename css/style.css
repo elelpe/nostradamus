@@ -1,0 +1,238 @@
+/* Nostradamus – ein Almanach bei Nacht.
+   Indigo-Nachthimmel, Pergament als Schriftfarbe, Blattgold für „Ja“, Mondlicht für „Nein“.
+   Schriften: IM Fell English (Titel, wie ein Druck des 16. Jahrhunderts), EB Garamond (Text). */
+:root {
+  --night: #171433;
+  --deep: #0f0d26;
+  --raise: #231f4d;
+  --parch: #ede3cb;
+  --moonlight: #b9b6d9;
+  --gold: #d9a441;
+  --gold-bright: #f2cc7a;
+  --rose: #e08e7f;
+  --line: rgba(217, 164, 65, 0.28);
+  --faint: rgba(185, 182, 217, 0.22);
+  --display: "IM Fell English", "EB Garamond", Georgia, serif;
+  --text: "EB Garamond", Georgia, "Times New Roman", serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; color-scheme: dark; scroll-padding-top: 1rem; scroll-padding-bottom: 5.5rem; -webkit-tap-highlight-color: transparent; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--parch);
+  font: 400 1.125rem/1.5 var(--text);
+  font-variant-numeric: lining-nums;
+  background-color: var(--night);
+  background-image:
+    radial-gradient(1.2px 1.2px at 9% 14%, rgba(237, 227, 203, 0.7) 50%, transparent 51%),
+    radial-gradient(1px 1px at 31% 62%, rgba(237, 227, 203, 0.45) 50%, transparent 51%),
+    radial-gradient(1.4px 1.4px at 57% 23%, rgba(242, 204, 122, 0.6) 50%, transparent 51%),
+    radial-gradient(1px 1px at 78% 81%, rgba(237, 227, 203, 0.5) 50%, transparent 51%),
+    radial-gradient(1px 1px at 91% 39%, rgba(185, 182, 217, 0.6) 50%, transparent 51%),
+    radial-gradient(1.2px 1.2px at 44% 92%, rgba(237, 227, 203, 0.4) 50%, transparent 51%),
+    linear-gradient(#1c1840, #131029);
+  background-size: 430px 430px, 430px 430px, 430px 430px, 430px 430px, 430px 430px, 430px 430px, 100% 100%;
+  background-attachment: fixed;
+}
+h1, h2, h3, p, ol, ul, fieldset, legend { margin: 0; padding: 0; }
+h1, h2, h3 { text-wrap: balance; }
+fieldset { border: 0; min-width: 0; }
+ol, ul { list-style: none; }
+a { color: var(--gold-bright); text-underline-offset: 0.15em; overflow-wrap: anywhere; }
+a:hover { color: var(--parch); }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a, button, input, select, label { touch-action: manipulation; }
+:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 3px; border-radius: 2px; }
+main:focus { outline: none; }
+/* Sprunglink: nur sichtbar, wenn er mit der Tastatur erreicht wird */
+.skip { position: absolute; left: 0.6rem; top: 0.6rem; z-index: 10; padding: 0.45rem 0.8rem; background: var(--gold); color: var(--deep); border-radius: 3px; text-decoration: none; transform: translateY(-300%); }
+.skip:hover { color: var(--deep); }
+.skip:focus { transform: none; }
+
+.wrap { max-width: 36rem; margin: 0 auto; padding: 0 max(1.1rem, env(safe-area-inset-right)) 7rem max(1.1rem, env(safe-area-inset-left)); }
+
+/* ---- Kopf ---- */
+.top { max-width: 36rem; margin: 0 auto; padding: 1.1rem max(1.1rem, env(safe-area-inset-right)) 0.6rem max(1.1rem, env(safe-area-inset-left)); display: flex; align-items: baseline; justify-content: space-between; }
+.wordmark { font: 400 1.7rem/1 var(--display); letter-spacing: 0.01em; color: var(--parch); }
+.wordmark.big { font-size: clamp(2.8rem, 13vw, 4.2rem); text-align: center; margin-top: 0.4rem; }
+.lang { display: flex; gap: 0.15rem; }
+.lang.center { justify-content: center; margin-top: 2.2rem; }
+.lang button { background: none; border: 0; padding: 0.35rem 0.5rem; color: var(--moonlight); font-size: 0.95rem; letter-spacing: 0.04em; }
+.lang button:hover { color: var(--parch); }
+.lang button[aria-pressed="true"] { color: var(--gold-bright); text-decoration: underline; text-underline-offset: 0.3em; }
+
+/* ---- Modus-Reiter ---- */
+.modes { display: flex; gap: 1.6rem; border-bottom: 1px solid var(--line); margin: 0.4rem 0 1.6rem; }
+.modes button { background: none; border: 0; padding: 0.55rem 0 0.6rem; font: 400 1.25rem/1 var(--display); color: var(--moonlight); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.modes button:hover { color: var(--parch); }
+.modes button[aria-selected="true"] { color: var(--gold-bright); border-bottom-color: var(--gold); }
+
+/* ---- Runde ---- */
+.round { margin-bottom: 2.6rem; }
+.round-head { margin-bottom: 1.1rem; }
+.round-head h2, .page-title { font: 400 2rem/1.15 var(--display); color: var(--parch); }
+.page-title { margin: 0.6rem 0 1.2rem; }
+.dates { font-style: italic; color: var(--moonlight); margin-top: 0.15rem; }
+.status { color: var(--moonlight); margin-top: 0.5rem; }
+.status.strong { color: var(--parch); margin-top: 0.1rem; }
+.hint { color: var(--moonlight); font-size: 1rem; line-height: 1.4; margin-top: 0.45rem; }
+.hint.bg { margin-top: 2rem; font-style: italic; }
+.banner { border-left: 2px solid var(--gold); padding: 0.1rem 0 0.1rem 0.8rem; margin: 0 0 1.1rem; color: var(--parch); font-size: 1.02rem; line-height: 1.4; }
+.banner.test { border-left-color: var(--rose); }
+.error { border-left: 2px solid var(--rose); padding: 0.1rem 0 0.1rem 0.8rem; margin: 0 0 1.1rem; color: var(--rose); font-size: 1.02rem; line-height: 1.4; }
+.tag { font-size: 0.8rem; font-style: normal; letter-spacing: 0.03em; color: var(--night); background: var(--rose); border-radius: 2px; padding: 0.05rem 0.35rem; vertical-align: 0.15em; white-space: nowrap; }
+
+/* ---- Weissagungen: Liste wie Vierzeiler im Almanach, Nummer am Rand, Mond rechts ---- */
+.prophecies { border-top: 1px solid var(--line); }
+.prophecy { display: grid; grid-template-columns: 2.1rem 1fr 3.5rem; column-gap: 0.7rem; padding: 1.15rem 0 1.2rem; border-bottom: 1px solid var(--line); }
+.p-num { font: 400 1.05rem/1.7 var(--display); color: var(--gold); }
+.p-body { min-width: 0; overflow-wrap: anywhere; }
+.p-text { font-size: 1.22rem; line-height: 1.38; text-wrap: pretty; }
+.p-meta { font-style: italic; font-size: 1rem; color: var(--moonlight); margin-top: 0.25rem; }
+.p-moon { display: flex; flex-direction: column; align-items: center; gap: 0.2rem; font-size: 0.98rem; color: var(--parch); font-variant-numeric: lining-nums tabular-nums; }
+.moon-dark { fill: #2b2760; }
+.moon-lit { fill: var(--gold); }
+.moon-rim { fill: none; stroke: rgba(237, 227, 203, 0.55); stroke-width: 0.8; }
+
+.choice { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; margin: 0.8rem 0 0.55rem; }
+.pick { display: flex; flex-direction: column; align-items: flex-start; gap: 0.05rem; min-height: 3.4rem; padding: 0.45rem 0.8rem 0.5rem; background: transparent; border: 1px solid var(--faint); border-radius: 3px; text-align: left; position: relative; }
+.pick::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: rgba(237, 227, 203, 0.06); opacity: 0; transition: opacity 0.15s; pointer-events: none; }
+.pick-side { font: 400 1.3rem/1.1 var(--display); }
+.pick-pts { font-size: 0.95rem; color: var(--moonlight); font-variant-numeric: lining-nums tabular-nums; }
+.pick.yes { border-color: rgba(217, 164, 65, 0.55); }
+.pick.yes .pick-side { color: var(--gold-bright); }
+.pick.no { border-color: rgba(185, 182, 217, 0.5); }
+@media (hover: hover) { .pick:hover::before { opacity: 1; } }
+.pick.yes[aria-pressed="true"] { background: var(--gold); border-color: var(--gold); color: var(--deep); }
+.pick.no[aria-pressed="true"] { background: var(--moonlight); border-color: var(--moonlight); color: var(--deep); }
+.pick[aria-pressed="true"] .pick-side, .pick[aria-pressed="true"] .pick-pts { color: var(--deep); }
+
+.verdict { margin-top: 0.7rem; font-size: 1.08rem; color: var(--moonlight); }
+.verdict.yes { color: var(--gold-bright); }
+.verdict.no { color: var(--parch); }
+.verdict.void { font-style: italic; }
+.mine { margin-left: 0.5rem; color: var(--moonlight); font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
+.mine.hit { color: var(--gold-bright); }
+.evidence { font-size: 1rem; line-height: 1.4; margin-top: 0.2rem; color: var(--moonlight); }
+.tips { display: flex; flex-direction: column; font-size: 1rem; color: var(--moonlight); margin: 0.35rem 0 0.4rem; }
+.tips strong { color: var(--parch); font-weight: 600; }
+
+.link { background: none; border: 0; padding: 0.2rem 0; color: var(--gold-bright); font-size: 1rem; text-decoration: underline; text-decoration-color: rgba(242, 204, 122, 0.45); text-underline-offset: 0.2em; }
+.link:hover { text-decoration-color: currentColor; }
+.reason { margin-top: 0.4rem; padding-left: 0.8rem; border-left: 1px solid var(--faint); font-size: 1.02rem; line-height: 1.45; color: var(--parch); }
+.reason p + p { margin-top: 0.4rem; color: var(--moonlight); }
+
+.testbox { margin-top: 1.6rem; }
+.earlier { font: 400 1.3rem/1.2 var(--display); color: var(--moonlight); margin: 0 0 1rem; }
+.collapsed { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid var(--faint); padding: 0.5rem 0; }
+
+/* ---- Orakel arbeitet: jeder gedeutete Themenbereich zündet einen Stern ---- */
+.oracle { text-align: center; padding-top: 0.5rem; }
+.oracle h2 { font: 400 1.6rem/1.2 var(--display); }
+.stars { position: relative; height: 9rem; margin: 0 auto 1.2rem; max-width: 20rem; }
+.stars i { position: absolute; left: var(--x); top: var(--y); width: 5px; height: 5px; border-radius: 50%; background: var(--faint); transition: transform 0.6s; }
+.stars i::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--gold-bright); box-shadow: 0 0 10px 2px rgba(242, 204, 122, 0.55); opacity: 0; transition: opacity 0.6s; }
+.stars i.lit { transform: scale(1.5); }
+.stars i.lit::after { opacity: 1; }
+
+/* ---- Knöpfe und Formulare ---- */
+.primary { background: var(--gold); color: var(--deep); border: 0; border-radius: 3px; padding: 0.7rem 1.4rem; font: 400 1.25rem/1.1 var(--display); }
+.primary:hover { background: var(--gold-bright); }
+.primary.wide { width: 100%; margin-top: 1.6rem; }
+.ghost { background: transparent; border: 1px solid var(--faint); border-radius: 3px; padding: 0.55rem 1rem; color: var(--parch); }
+.ghost:hover { border-color: var(--moonlight); }
+.ghost.danger { border-color: var(--rose); color: var(--rose); }
+
+.stack > * + * { margin-top: 0.9rem; }
+.stack label, .stack legend { color: var(--moonlight); font-size: 1rem; }
+.stack h3 { font: 400 1.35rem/1.2 var(--display); margin-top: 1.7rem; }
+.stack h3 + .hint { margin-top: 0.2rem; }
+input[type="text"], input:not([type]), select { display: block; width: 100%; margin-top: 0.3rem; padding: 0.6rem 0.75rem; background: rgba(15, 13, 38, 0.6); border: 1px solid var(--faint); border-radius: 3px; color: var(--parch); }
+select { width: auto; display: inline-block; margin: 0 0 0 0.4rem; padding: 0.3rem 0.5rem; }
+input::placeholder { color: rgba(185, 182, 217, 0.6); }
+.cat legend { display: flex; justify-content: space-between; align-items: baseline; width: 100%; color: var(--parch); font-size: 1.1rem; margin-bottom: 0.45rem; }
+.plain legend { margin-bottom: 0.45rem; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.chip { position: relative; }
+.chip input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.chip span { display: block; padding: 0.3rem 0.75rem; border: 1px solid var(--faint); border-radius: 999px; color: var(--moonlight); font-size: 1rem; line-height: 1.3; }
+.chip input:checked + span { background: var(--gold); border-color: var(--gold); color: var(--deep); }
+.chip input:focus-visible + span { outline: 2px solid var(--gold-bright); outline-offset: 3px; }
+.count { display: block; }
+.count span { display: block; color: var(--parch); }
+input[type="range"] { width: 100%; accent-color: var(--gold); margin-top: 0.3rem; }
+
+/* ---- Rangliste ---- */
+.rank { width: 100%; border-collapse: collapse; font-variant-numeric: lining-nums tabular-nums; }
+.rank th { text-align: left; font-weight: 400; font-style: italic; font-size: 0.98rem; color: var(--moonlight); padding: 0 0 0.4rem; border-bottom: 1px solid var(--line); }
+.rank td { overflow-wrap: anywhere; padding: 0.7rem 0; border-bottom: 1px solid var(--faint); vertical-align: top; }
+.rank .n { text-align: right; padding-left: 0.8rem; }
+.rank .place { width: 3.2rem; font: 400 1.2rem/1.4 var(--display); color: var(--gold); }
+.rank .pts { font-size: 1.2rem; }
+.rank small, .people small { display: block; font-size: 0.95rem; font-style: italic; color: var(--moonlight); line-height: 1.3; }
+.rank tr.me td { color: var(--gold-bright); }
+.picker { display: block; margin-top: 0.5rem; color: var(--moonlight); font-size: 1rem; }
+.winners li, .people li { overflow-wrap: anywhere; padding: 0.55rem 0; border-bottom: 1px solid var(--faint); }
+
+/* ---- Willkommen ---- */
+.welcome { padding-top: 2.4rem; }
+.welcome-moon { display: flex; justify-content: center; filter: drop-shadow(0 0 26px rgba(217, 164, 65, 0.35)); }
+.lead { text-align: center; font-size: 1.25rem; line-height: 1.45; color: var(--parch); margin: 1rem auto 2rem; max-width: 26rem; text-wrap: balance; }
+.welcome form { max-width: 20rem; margin: 0 auto; }
+.welcome .primary { width: 100%; }
+
+/* ---- Navigation unten ---- */
+.bottom { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; gap: 0.4rem; padding: 0.35rem max(0.6rem, env(safe-area-inset-right)) calc(0.45rem + env(safe-area-inset-bottom)) max(0.6rem, env(safe-area-inset-left)); background: rgba(15, 13, 38, 0.94); border-top: 1px solid var(--line); backdrop-filter: blur(6px); }
+.bottom button { flex: 1 1 0; max-width: 12rem; background: none; border: 0; padding: 0.65rem 0.3rem; font: 400 1.12rem/1 var(--display); color: var(--moonlight); }
+.bottom button:hover { color: var(--parch); }
+.bottom button[aria-current="page"] { color: var(--gold-bright); }
+
+@media (min-width: 40rem) {
+  body { font-size: 1.2rem; }
+  .prophecy { grid-template-columns: 2.6rem 1fr 4.2rem; column-gap: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+}
+.hint + .ghost, .error + .ghost { margin-top: 1.2rem; }
+
+/* ---- Anpassung an Geräte ---- */
+/* Schmale Handys: die Nummer steht wie im Almanach über dem Vers, damit der Text die Breite bekommt */
+@media (max-width: 29.99rem) {
+  .prophecy { grid-template-columns: 1fr 3rem; }
+  .p-num { grid-column: 1 / -1; line-height: 1.2; margin-bottom: 0.25rem; }
+  .p-moon .moon { width: 2.6rem; height: 2.6rem; }
+  .bottom { gap: 0.15rem; }
+  .bottom button { font-size: 1.05rem; padding-left: 0.1rem; padding-right: 0.1rem; }
+}
+/* Touch-Bedienung: Tippflächen von mindestens 44 Pixeln, ohne das Schriftbild zu verändern */
+@media (pointer: coarse) {
+  .lang button, .modes button { min-width: 2.75rem; min-height: 2.75rem; }
+  .bottom button { min-height: 3rem; }
+  .ghost { min-height: 2.75rem; }
+  .chip span { padding: 0.68rem 0.95rem; }
+  .link { position: relative; }
+  .link::after { content: ""; position: absolute; inset: -0.45rem -0.4rem; }
+  input[type="range"] { min-height: 2.75rem; }
+}
+/* Breite Bildschirme: die Navigation steht als Randregister links neben der Textspalte */
+@media (min-width: 64rem) {
+  html { scroll-padding-bottom: 1rem; }
+  .wrap { padding-bottom: 4rem; }
+  .bottom { top: 5.4rem; bottom: auto; left: calc(50% - 18rem - 13rem); right: auto; width: 11rem; flex-direction: column; align-items: stretch; gap: 0.1rem; padding: 0; background: none; border: 0; backdrop-filter: none; }
+  .bottom button { flex: none; max-width: none; text-align: right; padding: 0.55rem 0.9rem 0.55rem 0; border-right: 2px solid transparent; }
+  .bottom button[aria-current="page"] { border-right-color: var(--gold); }
+}
+
+/* ---- Online-Fassung ---- */
+.codebox { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; margin: 0.6rem 0; }
+.codebox code { font: 500 1.15rem/1.4 var(--text); letter-spacing: 0.04em; color: var(--gold-bright); overflow-wrap: anywhere; user-select: all; }
+.groupname { color: var(--moonlight); font-style: italic; margin: 0 0 0.9rem; }
+.picker.switch { margin: 0 0 1rem; }
+.chip.check { display: inline-flex; margin-top: 1.4rem; }
+.round > h3 { font: 400 1.25rem/1.2 var(--display); margin: 0.4rem 0 0.2rem; }
+.round > p > .ghost { margin-top: 0.4rem; }
+.wrap > .hint + .round, .wrap > .error + .round { margin-top: 1.6rem; }

@@ -1,0 +1,39 @@
+# Der tägliche KI-Lauf: erzeugt den Pool für anstehende Runden und wertet fällige Ereignisse aus.
+# Die drei Geheimnisse stehen unter Settings › Secrets and variables › Actions, nie in einer Datei.
+name: Orakel
+
+on:
+  schedule:
+    - cron: "20 3 * * *" # täglich gegen 4:20 Uhr (Winter) bzw. 5:20 Uhr (Sommer) deutscher Zeit
+  workflow_dispatch:
+    inputs:
+      was:
+        description: "Was soll laufen?"
+        type: choice
+        default: alles
+        options: [alles, generate, resolve, probe]
+
+concurrency:
+  group: orakel
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  lauf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Orakel befragen
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          WAS: ${{ inputs.was }}
+        run: |
+          if [ -z "$WAS" ] || [ "$WAS" = "alles" ]; then node oracle/run.js; else node oracle/run.js "$WAS"; fi

@@ -1,0 +1,17 @@
+{
+  "name": "nostradamus",
+  "version": "1.0.0",
+  "description": "Tippspiel mit KI-Weissagungen",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "node --test tests/",
+    "testserver": "node tests/dev-server.js"
+  },
+  "type": "commonjs",
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4"
+  },
+  "private": true
+}

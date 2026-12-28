@@ -1,0 +1,33 @@
+// Datenbankzugriff des KI-Laufs über die Supabase-Schnittstelle.
+// Adresse und Dienstschlüssel kommen aus der Umgebung (GitHub-Geheimnisse), nie aus einer Datei.
+"use strict";
+
+function createStore({ url = process.env.SUPABASE_URL, key = process.env.SUPABASE_SERVICE_KEY } = {}) {
+  if (!url || !key) throw new Error("SUPABASE_URL oder SUPABASE_SERVICE_KEY fehlt (GitHub-Geheimnisse nicht gesetzt)");
+  const base = url.replace(/\/$/, "") + "/rest/v1/";
+  async function call(method, path, body, prefer) {
+    const res = await fetch(base + path, {
+      method,
+      headers: { apikey: key, authorization: "Bearer " + key, "content-type": "application/json", ...(prefer ? { prefer } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) throw new Error(`Datenbank antwortet mit ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  }
+  const q = encodeURIComponent;
+  return {
+    upsertRound: (round) => call("POST", "rounds?on_conflict=id", round, "resolution=merge-duplicates"),
+    roundEvents: (roundId) => call("GET", `events?round_id=eq.${q(roundId)}&select=id,key,lang,sub,statement,deadline,prob,rationale,criterion,source_title,source_url,round_id`),
+    insertEvents: (rows) => call("POST", "events?on_conflict=id", rows, "resolution=ignore-duplicates"),
+    dueEvents: (today) => call("POST", "rpc/nd_due_events", { p_today: today }),
+    // fields gilt für beide Sprachfassungen; whys = { de, en } setzt die Begründung je Sprache
+    async setOutcome(eventKey, fields, whys) {
+      if (!whys) return call("PATCH", `events?key=eq.${q(eventKey)}`, fields);
+      for (const lang of ["de", "en"]) await call("PATCH", `events?key=eq.${q(eventKey)}&lang=eq.${lang}`, { ...fields, outcome_why: whys[lang] || "" });
+    },
+  };
+}
+
+module.exports = { createStore };
