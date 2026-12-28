@@ -6,7 +6,25 @@ const API = "https://api.anthropic.com/v1/messages";
 const MODEL = process.env.ORACLE_MODEL || "claude-haiku-5-5";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const usage = { calls: 0, input: 0, output: 0, searches: 0 };
+// Verbrauch des Laufs, gesamt und je Arbeitsschritt (phase). big: Anfragen über 100.000 Eingabe-Tokens (teurere Preisstufe).
+const BIG = 100000;
+const usage = { calls: 0, input: 0, output: 0, searches: 0, byPhase: {} };
+function resetUsage() { Object.assign(usage, { calls: 0, input: 0, output: 0, searches: 0, byPhase: {} }); }
+function count(phase, res) {
+  const u = res.usage || {};
+  const input = u.input_tokens || 0, output = u.output_tokens || 0, searches = (u.server_tool_use && u.server_tool_use.web_search_requests) || 0;
+  const p = usage.byPhase[phase] || (usage.byPhase[phase] = { calls: 0, input: 0, output: 0, searches: 0, big: 0 });
+  for (const t of [usage, p]) { t.calls++; t.input += input; t.output += output; t.searches += searches; }
+  if (input > BIG) p.big++;
+}
+// grobe Kosten nach Listenpreis des kleinen Modells; bei anderem Modell und bei Anfragen über 100.000 Tokens nur als Anhalt
+const cost = (u) => (u.input * 0.1 + u.output * 0.5) / 1e6 + u.searches * 0.01;
+function usageLines() {
+  const lines = Object.entries(usage.byPhase).map(([phase, u]) =>
+    `  ${phase}: ${u.calls} Aufrufe, ${u.input} + ${u.output} Tokens, ${u.searches} Suchen${u.big ? `, ${u.big} über 100.000 Tokens` : ""}`);
+  lines.push(`Verbrauch (${MODEL}): ${usage.calls} Aufrufe, ${usage.input} + ${usage.output} Tokens, ${usage.searches} Suchen, etwa ${cost(usage).toFixed(2)} Dollar`);
+  return lines;
+}
 
 async function post(body) {
   const key = String(process.env.ANTHROPIC_API_KEY || "").replace(/\s+/g, "");
@@ -33,18 +51,21 @@ async function post(body) {
 
 // Liefert { text, sources }: text ist die Antwort nach der letzten Suche, sources sind alle
 // Treffer der Websuche ({ url, title, age }) – nur diese gelten später als Beleg.
-async function ask({ system, prompt, searches = 0, maxTokens = 4000 }) {
+let transport = post;
+const setTransport = (fn) => { transport = fn || post; }; // nur für Tests: ersetzt den Netzaufruf
+
+// phase: Arbeitsschritt für die Verbrauchszählung
+// effort: "low" spart Nachdenk-Tokens bei einfachen Schritten; ohne Angabe gilt der Standard des Modells
+async function ask({ system, prompt, searches = 0, maxTokens = 4000, phase = "sonst", effort }) {
   const messages = [{ role: "user", content: prompt }];
   const body = { model: MODEL, max_tokens: maxTokens, system, messages };
+  if (effort) body.output_config = { effort };
   if (searches > 0) body.tools = [{ type: "web_search_20250305", name: "web_search", max_uses: searches }];
   const blocks = [];
   let stop = "";
   for (let turn = 0; turn < 6; turn++) {
-    const res = await post(body);
-    usage.calls++;
-    usage.input += (res.usage && res.usage.input_tokens) || 0;
-    usage.output += (res.usage && res.usage.output_tokens) || 0;
-    usage.searches += (res.usage && res.usage.server_tool_use && res.usage.server_tool_use.web_search_requests) || 0;
+    const res = await transport(body);
+    count(phase, res);
     blocks.push(...(res.content || []));
     stop = res.stop_reason || "";
     if (res.stop_reason !== "pause_turn") break;
@@ -66,4 +87,4 @@ function read(blocks) {
   return { text, sources };
 }
 
-module.exports = { ask, read, usage, MODEL };
+module.exports = { ask, read, usage, usageLines, resetUsage, setTransport, MODEL };

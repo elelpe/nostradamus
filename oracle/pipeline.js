@@ -14,7 +14,12 @@ function roundLine(p) {
   return `${MODE_NAME[p.mode]} ${what}, ${de(p.start)} bis ${de(p.lastEventDay)}`;
 }
 const LEAD_DAYS = { week: 2, month: 4, year: 10 }; // so viele Tage vor Rundenbeginn entsteht der Pool
-const SEARCHES = { generate: 3, resolve: 4 };
+const MAX_TRY_DAYS = 2; // an so vielen Tagen wird ein dünnes Thema einer Runde höchstens nachgefüllt
+const SEARCHES = { generate: 2, resolve: 4 };
+// Auswertung: eine Suche je Ereignis plus eine, höchstens SEARCHES.resolve; höchstens RESOLVE_BATCH Ereignisse je Aufruf
+const resolveSearches = (n) => Math.min(SEARCHES.resolve, n + 1);
+const RESOLVE_BATCH = 8;
+const TRANSLATE_BATCH = 15; // so viele Ereignisse übersetzt ein Aufruf
 
 // Welche Runden brauchen jetzt einen Pool? Die laufende, solange ihr Tippfenster offen ist,
 // und die nächste, sobald ihr Beginn nahe ist.
@@ -124,7 +129,7 @@ Regeln:
 10. Schreibe „statement“, „rationale“ und „criterion“ auf Deutsch.
 
 Antworte am Ende mit einem JSON-Array. Jedes Element:
-{"statement": "…", "deadline": "JJJJ-MM-TT", "probability": 35, "rationale": "ein bis zwei Sätze, warum diese Wahrscheinlichkeit", "criterion": "woran man das Ergebnis erkennt", "source_url": "Adresse des Suchtreffers, auf den du dich stützt, unverändert übernommen, sonst leer"}
+{"statement": "…", "deadline": "JJJJ-MM-TT", "probability": 35, "rationale": "ein Satz, höchstens 25 Wörter, warum diese Wahrscheinlichkeit", "criterion": "woran man das Ergebnis erkennt", "source_url": "Adresse des Suchtreffers, auf den du dich stützt, unverändert übernommen, sonst leer"}
 Verwende innerhalb der Texte keine doppelten Anführungszeichen.${taken}`;
 }
 
@@ -150,7 +155,8 @@ async function generateSub({ ask, period, sub, count, now, avoid = [], startNo =
   const cutoff = earlyCutoff(period);
   let early = earlyHave;
   const stats = { drafted: 0, ruleRejected: 0, checkRejected: 0 };
-  const { json, sources } = await askJson(ask, { system: GEN_SYSTEM, prompt: genPrompt({ period, sub, count: count + 2, now, avoid }), searches: SEARCHES.generate, maxTokens: 8000 });
+  const { json, sources } = await askJson(ask, { system: GEN_SYSTEM, prompt: genPrompt({ period, sub, count: count + 2, now, avoid }), searches: SEARCHES.generate, maxTokens: 8000, phase: "entwurf" });
+  stats.sources = sources.length;
   const drafts = [], seen = new Set();
   for (const raw of Array.isArray(json) ? json : []) {
     stats.drafted++;
@@ -167,7 +173,7 @@ async function generateSub({ ask, period, sub, count, now, avoid = [], startNo =
 
   // Selbstprüfung ohne erneute Suche; die Suchtreffer dienen als Abgleich. Ohne Urteil wird nichts veröffentlicht.
   const headlines = sources.slice(0, 30).map((s) => ({ date: s.age, src: host(s.url), title: s.title }));
-  const check = await askJson(ask, { system: CHECK_SYSTEM, prompt: Oracle.checkPrompt({ period, sub, headlines, events: drafts, now }), maxTokens: 2000 });
+  const check = await askJson(ask, { system: CHECK_SYSTEM, prompt: Oracle.checkPrompt({ period, sub, headlines, events: drafts, now }), maxTokens: 3000, phase: "pruefung", effort: "low" });
   const verdicts = Array.isArray(check.json) ? check.json : [];
   const events = [];
   drafts.forEach((d, i) => {
@@ -184,7 +190,7 @@ async function generateSub({ ask, period, sub, count, now, avoid = [], startNo =
 }
 
 async function translateSub({ ask, events }) {
-  const { json } = await askJson(ask, { system: TRANSLATE_SYSTEM, prompt: translatePrompt(events), maxTokens: 4000 });
+  const { json } = await askJson(ask, { system: TRANSLATE_SYSTEM, prompt: translatePrompt(events), maxTokens: 8000, phase: "uebersetzung", effort: "low" });
   const out = [];
   events.forEach((e, i) => {
     const t = (Array.isArray(json) ? json : []).find((x) => Number(x.nr) === i + 1);
@@ -221,20 +227,34 @@ async function prune({ store, period, have, log }) {
   return have.filter((e) => !gone.includes(e.key));
 }
 
-async function generateRound({ ask, store, period, now, log, subs = Core.ALL_SUBS }) {
+// translate: englische Fassungen erzeugen (nur nötig, wenn es eine englische Gruppe gibt)
+async function generateRound({ ask, store, period, now, log, subs = Core.ALL_SUBS, translate = true }) {
   await store.upsertRound({ id: period.id, mode: period.mode, starts: period.start, ends: period.end, tip_close: `${period.tipClose} 00:00:00 Europe/Berlin` });
   let have = await store.roundEvents(period.id);
   try { have = await prune({ store, period, have, log }); }
   catch (e) { log(`${period.id}: Aufräumen übersprungen (${String(e.message || e).slice(0, 200)})`); have = await store.roundEvents(period.id); }
   const perSub = Core.MODES[period.mode].perSub, cutoff = earlyCutoff(period);
   const taken = have.filter((e) => e.lang === "de").map((e) => e.statement); // wächst während des Laufs
+  // Versuchstage je Unterkategorie; null = Zähler nicht verfügbar, dann ohne Begrenzung
+  const today = Core.ymd(now);
+  let tries = null;
+  if (store.tries && store.addTry) {
+    try { tries = await store.tries(period.id); }
+    catch (e) { log(`${period.id}: Versuchszähler nicht verfügbar (${String(e.message || e).slice(0, 120)}), es wird ohne Begrenzung nachgefüllt`); }
+  }
+  const mayTry = (sub) => {
+    if (!tries) return true;
+    const mine = tries.filter((t) => t.sub === sub);
+    return mine.length < MAX_TRY_DAYS && !mine.some((t) => String(t.day).slice(0, 10) === today);
+  };
   let failed = 0;
+  const added = []; // in diesem Lauf neu entstandene deutsche Ereignisse
   await parallel(subs, 4, async (sub) => {
     try {
       const german = have.filter((e) => e.sub === sub && e.lang === "de");
       // Auffüllen, wenn die Unterkategorie leer ist oder weniger als die Hälfte des Solls hat
       const need = german.length < Math.ceil(perSub / 2) ? perSub - german.length : 0;
-      if (need) {
+      if (need && mayTry(sub)) {
         const startNo = Math.max(0, ...german.map((e) => Number(e.id.split("|").pop()) || 0));
         const earlyHave = cutoff ? german.filter((e) => e.deadline < cutoff).length : 0;
         const { events, stats } = await generateSub({ ask, period, sub, count: need, now, avoid: taken.slice(), startNo, earlyHave });
@@ -243,16 +263,28 @@ async function generateRound({ ask, store, period, now, log, subs = Core.ALL_SUB
         taken.push(...fresh.map((e) => e.statement));
         log(`${period.id} ${sub}: ${fresh.length} Ereignisse (entworfen ${stats.drafted}, Regeln −${stats.ruleRejected}, Prüfung −${stats.checkRejected}, doppelt −${events.length - fresh.length})`);
         if (fresh.length) await store.insertEvents(fresh);
-        german.push(...fresh);
-      }
-      const untranslated = german.filter((g) => !have.some((e) => e.lang === "en" && e.key === g.key));
-      if (untranslated.length) {
-        const english = await translateSub({ ask, events: untranslated });
-        if (english.length) await store.insertEvents(english);
-        log(`${period.id} ${sub}: ${english.length} übersetzt`);
+        // Erst jetzt zählt der Versuch: Fällt die KI oder das Speichern aus, bleibt er erhalten. Ein Tag ohne
+        // Suchtreffer und ohne Entwurf (Suche gestört) zählt ebenfalls nicht.
+        if (tries && (stats.drafted > 0 || stats.sources > 0)) {
+          try { await store.addTry(period.id, sub, today); }
+          catch (e) { log(`${period.id} ${sub}: Versuch nicht gezählt (${String(e.message || e).slice(0, 120)})`); }
+        }
+        added.push(...fresh);
       }
     } catch (e) { failed++; log(`${period.id} ${sub}: FEHLER ${String(e.message || e).slice(0, 200)}`); }
   });
+  if (translate) {
+    // Alles Deutsche der Runde ohne englische Fassung, gebündelt über die Themen hinweg
+    const english = new Set(have.filter((e) => e.lang === "en").map((e) => e.key));
+    const todo = [...have.filter((e) => e.lang === "de" && subs.includes(e.sub)), ...added].filter((e) => !english.has(e.key));
+    for (let i = 0; i < todo.length; i += TRANSLATE_BATCH) {
+      try {
+        const out = await translateSub({ ask, events: todo.slice(i, i + TRANSLATE_BATCH) });
+        if (out.length) await store.insertEvents(out);
+        log(`${period.id}: ${out.length} übersetzt`);
+      } catch (e) { failed++; log(`${period.id} Übersetzung: FEHLER ${String(e.message || e).slice(0, 200)}`); }
+    }
+  }
   return failed;
 }
 
@@ -288,7 +320,7 @@ async function resolveBatch({ ask, store, events, now, log }) {
   const today = Core.ymd(now);
   let verdicts, sources;
   try {
-    const res = await askJson(ask, { system: RESOLVE_SYSTEM, prompt: resolvePrompt({ events, now }), searches: SEARCHES.resolve, maxTokens: 3000 });
+    const res = await askJson(ask, { system: RESOLVE_SYSTEM, prompt: resolvePrompt({ events, now }), searches: resolveSearches(events.length), maxTokens: 3000, phase: "auswertung" });
     verdicts = (Array.isArray(res.json) ? res.json : []).filter((x) => x && typeof x === "object");
     sources = res.sources;
   } catch (e) {
@@ -321,20 +353,32 @@ async function resolveDue({ ask, store, now, log, stats }) {
   const due = (await store.dueEvents(Core.ymd(now))).filter((e) => Core.isDue(e, now));
   const batches = new Map();
   for (const e of due) {
-    const k = e.round_id + "|" + e.sub;
-    if (!batches.has(k)) batches.set(k, []);
-    batches.get(k).push(e);
+    // Ein Thema über alle Runden hinweg gemeinsam: Woche und Monat teilen sich die Suchen
+    if (!batches.has(e.sub)) batches.set(e.sub, []);
+    batches.get(e.sub).push(e);
+  }
+  const packs = [];
+  for (const list of batches.values()) {
+    list.sort((a, b) => (a.round_id + "|" + a.id < b.round_id + "|" + b.id ? -1 : 1));
+    for (let i = 0; i < list.length; i += RESOLVE_BATCH) packs.push(list.slice(i, i + RESOLVE_BATCH));
   }
   let failed = 0;
-  await parallel([...batches.values()], 3, async (events) => { failed += await resolveBatch({ ask, store, events, now, log }); });
+  await parallel(packs, 3, async (events) => { const n = await resolveBatch({ ask, store, events, now, log }); failed += n; }); // erst warten, dann zählen: sonst gehen Fehler paralleler Päckchen verloren
   if (stats) stats.failed = failed;
   return due.length;
 }
 
 // Gibt die Zahl der Fehler zurück (Themen ohne Erzeugung, Ereignisse ohne Auswertung), damit der Lauf nicht still scheitert
-async function run({ ask, store, now = Core.wallClock(), log = console.log, only }) {
+// subs und periods: nur für Tests und Probeläufe; sonst alle Themen der anstehenden Runden
+async function run({ ask, store, now = Core.wallClock(), log = console.log, only, subs = Core.ALL_SUBS, periods = targets(now) }) {
   let failures = 0;
-  if (!only || only === "generate") for (const period of targets(now)) failures += await generateRound({ ask, store, period, now, log });
+  if (!only || only === "generate") {
+    // Englisch wird nur gebraucht, wenn eine englische Gruppe existiert. Im Zweifel übersetzen.
+    let translate = true;
+    if (store.hasGroupLang) { try { translate = await store.hasGroupLang("en"); } catch { translate = true; } }
+    if (!translate) log("Keine englische Gruppe: Es wird nicht übersetzt.");
+    for (const period of periods) failures += await generateRound({ ask, store, period, now, log, subs, translate });
+  }
   if (!only || only === "resolve") {
     const stats = {};
     log(`Auswertung: ${await resolveDue({ ask, store, now, log, stats })} fällige Ereignisse`);
@@ -343,4 +387,4 @@ async function run({ ask, store, now = Core.wallClock(), log = console.log, only
   return failures;
 }
 
-module.exports = { targets, generateSub, translateSub, generateRound, resolveBatch, resolveDue, run, matchSource, genPrompt, resolvePrompt, similar, calendarOnly, SURE };
+module.exports = { targets, generateSub, translateSub, generateRound, resolveBatch, resolveDue, run, matchSource, genPrompt, resolvePrompt, similar, calendarOnly, SURE, MAX_TRY_DAYS, resolveSearches, RESOLVE_BATCH, TRANSLATE_BATCH };

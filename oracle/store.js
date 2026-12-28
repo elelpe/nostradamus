@@ -35,6 +35,11 @@ function createStore({ url = process.env.SUPABASE_URL, key = process.env.SUPABAS
     async deleteEvents(keys) {
       for (let i = 0; i < keys.length; i += 20) await call("DELETE", `events?key=in.(${keys.slice(i, i + 20).map((k) => q(JSON.stringify(k))).join(",")})`);
     },
+    // Gibt es eine Gruppe in dieser Sprache?
+    hasGroupLang: async (lang) => (await call("GET", `groups?lang=eq.${q(lang)}&select=id&limit=1`)).length > 0,
+    // Versuchstage der Erzeugung je Unterkategorie: [{ sub, day }]
+    tries: (roundId) => call("GET", `gen_tries?round_id=eq.${q(roundId)}&select=sub,day`),
+    addTry: (roundId, sub, day) => call("POST", "gen_tries?on_conflict=round_id,sub,day", { round_id: roundId, sub, day }, "resolution=ignore-duplicates"),
     dueEvents: (today) => call("POST", "rpc/nd_due_events", { p_today: today }),
     // fields gilt für beide Sprachfassungen; whys = { de, en } setzt die Begründung je Sprache
     async setOutcome(eventKey, fields, whys) {

@@ -68,10 +68,13 @@ function dbStore(w) {
   const cols = ["id", "key", "round_id", "lang", "sub", "statement", "deadline", "prob", "rationale", "criterion", "source_title", "source_url"];
   return {
     upsertRound: (r) => w.admin("insert into rounds (id, mode, starts, ends, tip_close) values ($1,$2,$3,$4,$5::timestamptz) on conflict (id) do nothing", [r.id, r.mode, r.starts, r.ends, r.tip_close]),
-    roundEvents: async (id) => (await w.admin("select id, key, lang, sub, statement, to_char(deadline, 'YYYY-MM-DD') deadline, prob, rationale, criterion, round_id from events where round_id = $1", [id])).rows,
+    roundEvents: async (id) => (await w.admin("select id, key, lang, sub, statement, to_char(deadline, 'YYYY-MM-DD') deadline, prob, rationale, criterion, source_title, source_url, round_id from events where round_id = $1", [id])).rows,
     insertEvents: async (rows) => { for (const e of rows) await w.admin(`insert into events (${cols.join(",")}) values (${cols.map((_, i) => "$" + (i + 1)).join(",")}) on conflict do nothing`, cols.map((c) => e[c])); },
     roundDraws: async (id) => (await w.admin("select event_ids from draws where round_id = $1", [id])).rows.flatMap((d) => d.event_ids),
     deleteEvents: async (keys) => { await w.admin("delete from events where key = any ($1)", [keys]); },
+    hasGroupLang: async (lang) => (await w.admin("select 1 from groups where lang = $1 limit 1", [lang])).rows.length > 0,
+    tries: async (id) => (await w.admin("select sub, to_char(day, 'YYYY-MM-DD') as day from gen_tries where round_id = $1", [id])).rows,
+    addTry: async (id, sub, d) => { await w.admin("insert into gen_tries (round_id, sub, day) values ($1,$2,$3::date) on conflict do nothing", [id, sub, d]); },
     dueEvents: async (today) => (await w.admin("select id, key, round_id, sub, statement, to_char(deadline, 'YYYY-MM-DD') deadline, criterion from nd_due_events($1::date)", [today])).rows,
     async setOutcome(key, fields, whys) {
       for (const lang of ["de", "en"]) {
@@ -253,4 +256,153 @@ test("Bloße Termine sind keine Weissagung: stattfinden, beginnen, enden, bekann
     "Light No Fire von Hello Games erscheint bis zum 31.12.2027.",
     "Die Carolina Hurricanes gewinnen den Stanley Cup 2027.",
   ]) assert.equal(P.calendarOnly(s), false, s);
+});
+
+// ---- Sparsamkeit ----------------------------------------------------------------------------------
+const emptyAi = () => { const calls = []; return { calls, ask: async (req) => { calls.push(req); return { text: "[]", sources: [{ url: "https://news.example/a", title: "A", age: "" }] }; } }; };
+
+test("Dünnes Thema: höchstens zwei Versuchstage, nie zweimal am selben Tag", async () => {
+  const w = await createDb();
+  const period = Core.period("week", day("2026-12-28"));
+  const ai = emptyAi(), store = dbStore(w), log = () => {};
+  await P.generateRound({ ask: ai.ask, store, period, now: day("2026-12-28"), log, subs: ["sp-motor"] });
+  await P.generateRound({ ask: ai.ask, store, period, now: day("2026-12-28"), log, subs: ["sp-motor"] });
+  assert.equal(ai.calls.length, 1); // selber Tag: kein zweiter Aufruf
+  await P.generateRound({ ask: ai.ask, store, period, now: day("2026-12-29"), log, subs: ["sp-motor"] });
+  await P.generateRound({ ask: ai.ask, store, period, now: day("2026-12-30"), log, subs: ["sp-motor"] });
+  assert.equal(ai.calls.length, 2); // dritter Tag: nichts mehr
+  assert.deepEqual((await store.tries(period.id)).map((t) => t.day).sort(), ["2026-12-28", "2026-12-29"]);
+});
+
+test("Fällt die KI aus, wird kein Versuch verbraucht und der Fehler gezählt", async () => {
+  const w = await createDb();
+  const now = day("2026-12-28"), period = Core.period("week", now), store = dbStore(w);
+  const failed = await P.generateRound({ ask: async () => { throw new Error("credit balance is too low"); }, store, period, now, log: () => {}, subs: ["sp-motor"] });
+  assert.equal(failed, 1);
+  assert.equal((await store.tries(period.id)).length, 0);
+});
+
+test("Ohne Versuchszähler läuft die Erzeugung weiter", async () => {
+  const w = await createDb();
+  const now = day("2026-12-28"), period = Core.period("week", now), store = dbStore(w), lines = [];
+  const s = { ...store, tries: async () => { throw new Error("relation gen_tries does not exist"); } };
+  await P.generateRound({ ask: fakeAi(period).ask, store: s, period, now, log: (m) => lines.push(m), subs: ["sp-fussball"] });
+  assert.ok(lines.some((l) => /Versuchszähler nicht verfügbar/.test(l)), lines.join("\n"));
+  assert.ok((await store.roundEvents(period.id)).length > 0);
+});
+
+test("Erzeugung erlaubt zwei Suchen je Thema; Schlussprüfung und Übersetzung laufen sparsam", async () => {
+  const w = await createDb();
+  const now = day("2026-12-28"), period = Core.period("week", now), ai = fakeAi(period);
+  await w.rpc("nd_register", { p_name: "Anna", p_code: code(0) });
+  await w.rpc("nd_create_group", { p_code: code(0), p_name: "E", p_lang: "en", p_subs: ["sp-fussball"], p_counts: { week: 5 }, p_bots: false });
+  await P.run({ ask: ai.ask, store: dbStore(w), now, log: () => {}, only: "generate", subs: ["sp-fussball"], periods: [period] });
+  assert.deepEqual(ai.calls.map((c) => [c.phase, c.searches || 0, c.effort]), [["entwurf", 2, undefined], ["pruefung", 0, "low"], ["uebersetzung", 0, "low"]]);
+  assert.ok(ai.calls[0].prompt.includes("höchstens 25 Wörter"));
+});
+
+test("Schlussprüfung ohne gültiges JSON: zweiter Versuch, sonst nichts im Pool", async () => {
+  const now = day("2026-12-28"), period = Core.period("week", now), base = fakeAi(period), calls = [];
+  const ask = async (req) => { calls.push(req); return req.system.includes("Schlussredaktion") ? { text: "leider kein json", sources: [] } : base.ask(req); };
+  await assert.rejects(P.generateSub({ ask, period, sub: "sp-fussball", count: 5, now }), /kein JSON/);
+  assert.equal(calls.filter((c) => c.phase === "pruefung").length, 2);
+});
+
+// Zwei Runden mit je einem gezogenen, fälligen Ereignis desselben Themas
+async function twoRoundsDue(perSub = 1) {
+  const w = await createDb();
+  await w.rpc("nd_register", { p_name: "Anna", p_code: code(0) });
+  const g = await w.rpc("nd_create_group", { p_code: code(0), p_name: "G", p_lang: "de", p_subs: ["pol-de"], p_counts: { week: 10, month: 10 }, p_bots: false });
+  await w.seedRound("week:2026-W50", "week", 24, { subs: ["pol-de"], perSub });
+  await w.seedRound("month:2026-12", "month", 24, { subs: ["pol-de"], perSub });
+  await w.rpc("nd_group_state", { p_code: code(0), p_group: g.id });
+  await w.admin("update events set deadline = '2026-12-10'");
+  await w.admin("update rounds set tip_close = now() - interval '1 day'");
+  return w;
+}
+
+test("Auswertung: Wochen- und Monatsrunde desselben Themas in einem Aufruf, Urteile landen richtig", async () => {
+  const w = await twoRoundsDue();
+  // Reihenfolge im Päckchen: month:… vor week:… (nach Runde, dann Kennung). Die KI antwortet nur zu Nummer 2.
+  const resolve = (req, SRC) => ({ text: JSON.stringify([{ nr: 2, outcome: "yes", source_url: SRC.url, why_de: "Belegt.", why_en: "Proven." }]), sources: [SRC] });
+  const ai = fakeAi(null, { resolve }), stats = {};
+  await P.resolveDue({ ask: ai.ask, store: dbStore(w), now: day("2026-12-11"), log: () => {}, stats });
+  assert.equal(ai.calls.length, 1);
+  assert.equal(ai.calls[0].searches, 3); // 2 Ereignisse + 1
+  const out = Object.fromEntries((await w.admin("select round_id, outcome from events where lang = 'de'")).rows.map((r) => [r.round_id, r.outcome]));
+  assert.deepEqual(out, { "month:2026-12": null, "week:2026-W50": "yes" });
+  assert.equal(stats.failed, 1); // das ausgelassene bleibt offen und zählt als Fehler
+});
+
+test("Neun fällige Ereignisse eines Themas ergeben zwei Aufrufe mit höchstens vier Suchen", async () => {
+  const w = await twoRoundsDue(5); // 5 + 5 im Pool, Gruppe zieht je Runde alle fünf
+  await w.admin("delete from events where id like 'week:%|5'");
+  const resolve = (req) => ({ text: JSON.stringify((req.prompt.match(/^\d+\. „.*$/gm) || []).map((_, i) => ({ nr: i + 1, outcome: "unknown" }))), sources: [] });
+  const ai = fakeAi(null, { resolve });
+  assert.equal(await P.resolveDue({ ask: ai.ask, store: dbStore(w), now: day("2026-12-11"), log: () => {} }), 9);
+  assert.deepEqual(ai.calls.map((c) => c.searches).sort(), [2, 4]); // 8 Ereignisse → 4 Suchen, 1 Ereignis → 2
+});
+
+test("Ohne englische Gruppe wird nicht übersetzt; kommt eine dazu, holt der nächste Lauf alles nach, ohne neu zu suchen", async () => {
+  const w = await createDb();
+  const now = day("2026-12-28"), period = Core.period("week", now), ai = fakeAi(period), store = dbStore(w), log = [];
+  const rows = async (lang) => (await w.admin("select key from events where lang = $1", [lang])).rows;
+  await P.run({ ask: ai.ask, store, now, log: (m) => log.push(m), only: "generate", subs: ["sp-fussball"], periods: [period] });
+  assert.equal(ai.calls.filter((c) => c.phase === "uebersetzung").length, 0);
+  assert.equal((await rows("en")).length, 0);
+  assert.equal((await rows("de")).length, 3);
+  assert.ok(log.some((l) => /Keine englische Gruppe/.test(l)));
+
+  await w.rpc("nd_register", { p_name: "Anna", p_code: code(0) });
+  await w.rpc("nd_create_group", { p_code: code(0), p_name: "E", p_lang: "en", p_subs: ["sp-fussball"], p_counts: { week: 5 }, p_bots: false });
+  const searches = ai.calls.filter((c) => c.searches > 0).length;
+  await P.run({ ask: ai.ask, store, now, log: () => {}, only: "generate", subs: ["sp-fussball"], periods: [period] });
+  assert.equal((await rows("en")).length, 3);
+  assert.equal(ai.calls.filter((c) => c.searches > 0).length, searches);
+});
+
+test("Vierzig Ereignisse einer Runde ergeben drei Übersetzungs-Aufrufe", async () => {
+  const w = await createDb();
+  const now = day("2026-12-28"), period = Core.period("week", now), ai = fakeAi(period);
+  const subs = ["pol-de", "pol-eu", "pol-welt", "pol-boerse", "sp-fussball", "sp-tennis", "te-ki", "ku-film"];
+  await w.seedRound(period.id, "week", 24, { subs, perSub: 5, langs: ["de"] });
+  // Testaussagen verschiedener Themen gleichen sich: unterscheidbar machen, damit das Aufräumen nichts entfernt
+  await w.admin("update events set statement = 'Thema ' || sub || ' Ereignis ' || md5(id) || ' ' || md5(key || 'x'), prob = 50");
+  await P.generateRound({ ask: ai.ask, store: dbStore(w), period, now, log: () => {}, subs });
+  assert.equal(ai.calls.filter((c) => c.phase === "uebersetzung").length, 3);
+  assert.equal((await w.admin("select count(*)::int n from events where lang = 'en'")).rows[0].n, 40);
+});
+
+test("Auswertung: Fehler paralleler Päckchen gehen nicht verloren", async () => {
+  const w = await createDb();
+  await w.rpc("nd_register", { p_name: "Anna", p_code: code(0) });
+  const g = await w.rpc("nd_create_group", { p_code: code(0), p_name: "G", p_lang: "de", p_subs: ["pol-de", "te-ki"], p_counts: { week: 10 }, p_bots: false });
+  await w.seedRound("week:2026-W50", "week", 24, { subs: ["pol-de", "te-ki"], perSub: 2 });
+  await w.rpc("nd_group_state", { p_code: code(0), p_group: g.id });
+  await w.admin("update events set deadline = '2026-12-10'");
+  await w.admin("update rounds set tip_close = now() - interval '1 day'");
+  const ask = async (req) => {
+    if (req.prompt.includes("zu pol-de")) throw new Error("KI gestört"); // scheitert sofort
+    await new Promise((r) => setTimeout(r, 50)); // das andere Päckchen endet später
+    return { text: JSON.stringify([{ nr: 1, outcome: "unknown" }, { nr: 2, outcome: "unknown" }]), sources: [] };
+  };
+  const stats = {};
+  await P.resolveDue({ ask, store: dbStore(w), now: day("2026-12-11"), log: () => {}, stats });
+  assert.equal(stats.failed, 2);
+});
+
+test("Liefert die Suche nichts und die KI keinen Entwurf, zählt der Tag nicht als Versuch", async () => {
+  const w = await createDb();
+  const now = day("2026-12-28"), period = Core.period("week", now), store = dbStore(w);
+  await P.generateRound({ ask: async () => ({ text: "[]", sources: [] }), store, period, now, log: () => {}, subs: ["sp-motor"] });
+  assert.equal((await store.tries(period.id)).length, 0);
+});
+
+test("Scheitert das Speichern, bleibt der Versuch erhalten", async () => {
+  const w = await createDb();
+  const now = day("2026-12-28"), period = Core.period("week", now), store = dbStore(w);
+  const s = { ...store, insertEvents: async () => { throw new Error("Datenbank antwortet nicht"); } };
+  const failed = await P.generateRound({ ask: fakeAi(period).ask, store: s, period, now, log: () => {}, subs: ["sp-fussball"], translate: false });
+  assert.equal(failed, 1);
+  assert.equal((await store.tries(period.id)).length, 0);
 });

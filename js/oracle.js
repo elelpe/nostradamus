@@ -143,7 +143,7 @@ f) Keine Dopplung mit einer früheren Vorhersage der Liste.
 Prüfe außerdem die Wahrscheinlichkeit. Ist sie plausibel, übernimm sie; liegt sie klar daneben, korrigiere sie (5 bis 95).
 
 Antworte mit einem JSON-Array, ein Element je Vorhersage, in derselben Reihenfolge:
-{"nr": 1, "ok": true, "probability": 35, "reason": "bei ok=false: kurzer Grund"}`;
+{"nr": 1, "ok": true, "probability": 35, "reason": "nur bei ok=false: höchstens 8 Wörter"}`;
   }
 
   const norm = (s) => s.toLowerCase().replace(/[^a-z0-9äöüß ]/g, "").replace(/\s+/g, " ").slice(0, 60);
