@@ -29,14 +29,29 @@ function targets(now) {
   return out;
 }
 
+// Abgeschnittene Antwort retten: alles bis zum letzten vollständigen Element behalten
+function salvage(text) {
+  const t = String(text || "");
+  const start = t.indexOf("["), end = t.lastIndexOf("}");
+  if (start < 0 || end < start) throw new Error("nichts zu retten");
+  return Oracle.parseJson(t.slice(start, end + 1) + "]");
+}
+
 async function askJson(ask, req) {
   let last;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const reminder = attempt ? "\n\nWichtig: Deine letzte Antwort war kein gültiges JSON. Antworte nur mit JSON und verwende innerhalb der Texte keine doppelten Anführungszeichen." : "";
+    const reminder = attempt ? "\n\nWichtig: Deine letzte Antwort war kein gültiges JSON. Fasse dich kurz, antworte nur mit JSON und verwende innerhalb der Texte keine doppelten Anführungszeichen." : "";
+    let res;
     try {
-      const res = await ask({ ...req, prompt: req.prompt + reminder });
+      res = await ask({ ...req, prompt: req.prompt + reminder, maxTokens: (req.maxTokens || 4000) * (attempt ? 2 : 1) });
       return { json: Oracle.parseJson(res.text), sources: res.sources || [] };
-    } catch (e) { last = e; }
+    } catch (e) {
+      if (res) {
+        try { return { json: salvage(res.text), sources: res.sources || [] }; } catch { /* nächster Versuch */ }
+        const text = String(res.text || "");
+        last = new Error(`Antwort der KI ist kein JSON (${e.message}; Ende: ${res.stop || "?"}; ${text.length} Zeichen; Schluss: ${JSON.stringify(text.slice(-160))})`);
+      } else last = e;
+    }
   }
   throw last;
 }
@@ -97,7 +112,7 @@ ${JSON.stringify(events.map((e, i) => ({ nr: i + 1, statement: e.statement, rati
 // Deutsche Pool-Ereignisse einer Unterkategorie: suchen und entwerfen → Regelprüfung → KI-Selbstprüfung
 async function generateSub({ ask, period, sub, count, now }) {
   const stats = { drafted: 0, ruleRejected: 0, checkRejected: 0 };
-  const { json, sources } = await askJson(ask, { system: GEN_SYSTEM, prompt: genPrompt({ period, sub, count: count + 2, now }), searches: SEARCHES.generate, maxTokens: 5000 });
+  const { json, sources } = await askJson(ask, { system: GEN_SYSTEM, prompt: genPrompt({ period, sub, count: count + 2, now }), searches: SEARCHES.generate, maxTokens: 8000 });
   const drafts = [], seen = new Set();
   for (const raw of Array.isArray(json) ? json : []) {
     stats.drafted++;

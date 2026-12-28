@@ -38,6 +38,7 @@ async function ask({ system, prompt, searches = 0, maxTokens = 4000 }) {
   const body = { model: MODEL, max_tokens: maxTokens, system, messages };
   if (searches > 0) body.tools = [{ type: "web_search_20250305", name: "web_search", max_uses: searches }];
   const blocks = [];
+  let stop = "";
   for (let turn = 0; turn < 6; turn++) {
     const res = await post(body);
     usage.calls++;
@@ -45,10 +46,11 @@ async function ask({ system, prompt, searches = 0, maxTokens = 4000 }) {
     usage.output += (res.usage && res.usage.output_tokens) || 0;
     usage.searches += (res.usage && res.usage.server_tool_use && res.usage.server_tool_use.web_search_requests) || 0;
     blocks.push(...(res.content || []));
+    stop = res.stop_reason || "";
     if (res.stop_reason !== "pause_turn") break;
     body.messages = [...messages, { role: "assistant", content: blocks.slice() }]; // unterbrochene Suche fortsetzen
   }
-  return read(blocks);
+  return { ...read(blocks), stop }; // stop: warum die Antwort endete (max_tokens = abgeschnitten)
 }
 
 function read(blocks) {
