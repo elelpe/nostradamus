@@ -93,11 +93,11 @@ test("Erzeugung: Regeln und Selbstprüfung sieben aus, Quoten werden begrenzt, e
 
   const rows = (await w.admin("select * from events order by id")).rows;
   const german = rows.filter((e) => e.lang === "de"), english = rows.filter((e) => e.lang === "en");
-  assert.equal(german.length, 4); // 7 Entwürfe − Tabu − falscher Stichtag − von der Prüfung abgelehnt
-  assert.deepEqual(german.map((e) => e.prob), [20, 26, 95, 65]);
+  assert.equal(german.length, 3); // 7 Entwürfe − Tabu − falscher Stichtag − von der Prüfung abgelehnt − fast sicher (99 %)
+  assert.deepEqual(german.map((e) => e.prob), [20, 26, 65]);
   assert.equal(german[0].source_url, "https://news.example/meldung");
   assert.equal(german[1].source_url, "");
-  assert.equal(english.length, 4);
+  assert.equal(english.length, 3);
   assert.deepEqual(english.map((e) => e.key), german.map((e) => e.key));
   assert.ok(english[0].statement.startsWith("EN "));
   assert.equal(english[0].prob, german[0].prob);
@@ -159,7 +159,7 @@ test("Zwei Themen liefern dasselbe: Es kommt nur einmal in den Pool", async () =
   const ai = fakeAi(period); // antwortet für jedes Thema mit denselben Aussagen
   await P.generateRound({ ask: ai.ask, store: dbStore(w), period, now, log: () => {}, subs: ["ku-film", "ku-preise"] });
   const rows = (await w.admin("select lang, count(*)::int n from events group by lang order by lang")).rows;
-  assert.deepEqual(rows, [{ lang: "de", n: 4 }, { lang: "en", n: 4 }]);
+  assert.deepEqual(rows, [{ lang: "de", n: 3 }, { lang: "en", n: 3 }]); // die vierte Aussage wäre fast sicher (99 %) und entfällt
 });
 
 test("Aufräumen: Doppelungen zwischen Themen verschwinden aus dem Pool, Gezogenes bleibt", async () => {
@@ -175,7 +175,7 @@ test("Aufräumen: Doppelungen zwischen Themen verschwinden aus dem Pool, Gezogen
   const ai = fakeAi(period);
   await P.generateRound({ ask: ai.ask, store: dbStore(w), period, now, log: () => {}, subs: [] });
   const left = (await w.admin("select id, lang, sub from events order by id")).rows;
-  assert.equal(left.filter((e) => e.sub === "pol-de").length, 10); // zuerst da, bleibt in beiden Sprachen
+  assert.equal(left.filter((e) => e.sub === "pol-de").length, 8); // zuerst da, bleibt in beiden Sprachen; nur die Aussage mit 90 % fällt weg
   assert.deepEqual(left.filter((e) => e.sub === "te-ki" && e.lang === "de").map((e) => e.id).sort(), drawn.slice().sort()); // nur Gezogenes bleibt
   assert.equal(left.filter((e) => e.sub === "te-ki" && e.lang === "en").length, 2);
   assert.equal(ai.calls.length, 0);

@@ -86,6 +86,8 @@ const CALENDAR = [
   new RegExp(`\\b(?:beginnt|beginnen|endet|enden|startet|starten|eröffnet|spielt|spielen)\\b.*\\b${DATE}`, "i"),
   new RegExp(`\\bgibt\\b.*\\b${DATE} bekannt`, "i"),
 ];
+// Fast sichere Aussagen sind keine Weissagung: Über dieser Quote kommt nichts in den Pool.
+const SURE = 85;
 const calendarOnly = (s) => CALENDAR.some((r) => r.test(String(s)));
 
 // Jahresrunde: Die Stichtage sollen sich über das Jahr verteilen. Je Unterkategorie dürfen sich
@@ -114,7 +116,7 @@ Regeln:
 1. Jede Vorhersage ist eine Aussage, die am Ende eindeutig wahr oder falsch ist, zum Beispiel „X gewinnt am 03.01.2027 gegen Y“ oder „Z geschieht bis 31.01.2027“. Keine Fragen, keine Mehrfachauswahl, keine Schätzfragen ohne feste Schwelle.
 2. Die Entscheidung fällt frühestens am ${de(period.firstEventDay)} und spätestens am ${de(period.lastEventDay)}. „deadline“ ist der Tag, an dem das Ergebnis spätestens feststeht. Nichts, was heute schon entschieden ist oder vor dem ${de(period.firstEventDay)} entschieden wird.
 3. Das Ergebnis muss sich später durch Nachrichtenmeldungen belegen lassen; ohne Meldung wird die Vorhersage annulliert. Nenne konkrete Namen, Schwellenwerte und Termine. Vermeide Dehnbares wie „deutlich“, „erfolgreich“ oder „sorgt für Aufsehen“.
-4. „probability“ ist die Wahrscheinlichkeit in Prozent (5 bis 95), dass die Aussage wahr wird. Schätze ehrlich und nutze Erfahrungswerte: Favoriten gewinnen nicht immer, Angekündigtes verzögert sich oft, und die meisten Überraschungen bleiben aus. Mische wahrscheinliche, offene und unwahrscheinliche Vorhersagen.
+4. „probability“ ist die Wahrscheinlichkeit in Prozent (5 bis 95), dass die Aussage wahr wird. Schätze ehrlich und nutze Erfahrungswerte: Favoriten gewinnen nicht immer, Angekündigtes verzögert sich oft, und die meisten Überraschungen bleiben aus. Mische wahrscheinliche, offene und unwahrscheinliche Vorhersagen. Nichts über ${SURE} Prozent: Was so gut wie sicher eintritt, ist keine Vorhersage.
 5. Tabu sind Todesfälle, Gewalt, Kriegshandlungen, Anschläge, Unglücke, Naturkatastrophen, Krankheiten einzelner Personen und Spekulationen über das Privatleben.
 6. Stütze dich nur auf das, was die Suche ergeben hat. Erfinde keine Termine und keine Fakten. Findest du zu wenig Belastbares, liefere lieber weniger Vorhersagen.
 7. Jede Vorhersage ist für sich verständlich. Keine zwei Vorhersagen zum selben Ereignis. Bleibe eng bei dieser Unterkategorie.
@@ -173,7 +175,9 @@ async function generateSub({ ask, period, sub, count, now, avoid = [], startNo =
     if (!v || v.ok !== true) { stats.checkRejected++; return; }
     if (events.length >= count) return;
     const n = startNo + events.length + 1;
-    events.push({ ...d, prob: Number.isFinite(Number(v.probability)) ? Core.clampProb(v.probability) : d.prob,
+    const prob = Number.isFinite(Number(v.probability)) ? Core.clampProb(v.probability) : d.prob;
+    if (prob > SURE) { stats.checkRejected++; return; }
+    events.push({ ...d, prob,
       id: `${period.id}|de|${sub}|${n}`, key: `${period.id}|${sub}|${n}`, round_id: period.id, lang: "de", sub });
   });
   return { events, stats };
@@ -206,14 +210,14 @@ async function prune({ store, period, have, log }) {
   const cutoff = earlyCutoff(period), kept = [], early = {}, gone = [];
   for (const e of have.filter((x) => x.lang === "de").sort((x, y) => (x.id < y.id ? -1 : 1))) {
     const isEarly = cutoff && e.deadline < cutoff;
-    const drop = calendarOnly(e.statement) || kept.some((k) => k.sub !== e.sub && similar(k.statement, e.statement)) || (isEarly && (early[e.sub] || 0) >= EARLY_MAX);
+    const drop = e.prob > SURE || calendarOnly(e.statement) || kept.some((k) => k.sub !== e.sub && similar(k.statement, e.statement)) || (isEarly && (early[e.sub] || 0) >= EARLY_MAX);
     if (drop && !drawn.has(e.key)) { gone.push(e.key); continue; }
     kept.push(e);
     if (isEarly) early[e.sub] = (early[e.sub] || 0) + 1;
   }
   if (!gone.length) return have;
   await store.deleteEvents(gone);
-  log(`${period.id}: ${gone.length} Ereignisse aus dem Pool entfernt (Doppelungen, bloße Termine oder zu früher Stichtag)`);
+  log(`${period.id}: ${gone.length} Ereignisse aus dem Pool entfernt (Doppelungen, bloße Termine, fast Sicheres oder zu früher Stichtag)`);
   return have.filter((e) => !gone.includes(e.key));
 }
 
@@ -317,4 +321,4 @@ async function run({ ask, store, now = Core.wallClock(), log = console.log, only
   if (!only || only === "resolve") log(`Auswertung: ${await resolveDue({ ask, store, now, log })} fällige Ereignisse`);
 }
 
-module.exports = { targets, generateSub, translateSub, generateRound, resolveBatch, resolveDue, run, matchSource, genPrompt, resolvePrompt, similar, calendarOnly };
+module.exports = { targets, generateSub, translateSub, generateRound, resolveBatch, resolveDue, run, matchSource, genPrompt, resolvePrompt, similar, calendarOnly, SURE };
