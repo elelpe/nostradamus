@@ -44,7 +44,7 @@ function fakeAi(period, { resolve } = {}) {
     calls.push(req);
     if (req.system.includes("Ereignis-Redaktion")) {
       const drafts = [1, 2, 3, 4, 5, 6, 7].map((n) => ({
-        statement: `Der Verein ${n} gewinnt sein Spiel am Stichtag gegen den Gegner ${n}`, deadline: period.lastEventDay, probability: n * 13,
+        statement: `Der Verein ${n} gewinnt sein Spiel am Stichtag gegen den Gegner ${n}`, earliest: period.firstEventDay, deadline: period.lastEventDay, probability: n * 13,
         rationale: "Formstark.", criterion: "Endergebnis.", source_url: n === 1 ? SRC.url : n === 2 ? "https://erfunden.example/x" : "" }));
       drafts[5].statement = "Ein Spieler stirbt bis zum Stichtag auf dem Platz"; // Tabu
       drafts[6].deadline = "2020-01-01"; // außerhalb der Runde
@@ -227,7 +227,7 @@ test("Jahresrunde: höchstens zwei frühe Stichtage je Thema, Nummern schließen
     if (req.system.includes("Ereignis-Redaktion")) {
       assert.match(req.prompt, /Jahresrunde: Verteile die Stichtage/);
       assert.match(req.prompt, /Schon vergeben und anders/);
-      return { text: JSON.stringify(names.map((n, i) => ({ statement: `Die Mannschaft ${n} wird in dieser Saison Meister ihrer Liga`, deadline: i < 4 ? "2027-01-20" : "2027-09-01", probability: 30, rationale: "r", criterion: "c", source_url: "" }))), sources: [] };
+      return { text: JSON.stringify(names.map((n, i) => ({ statement: `Die Mannschaft ${n} wird in dieser Saison Meister ihrer Liga`, earliest: "2027-01-15", deadline: i < 4 ? "2027-01-20" : "2027-09-01", probability: 30, rationale: "r", criterion: "c", source_url: "" }))), sources: [] };
     }
     return { text: JSON.stringify([1, 2, 3, 4, 5].map((nr) => ({ nr, ok: true }))), sources: [] };
   };
@@ -405,4 +405,50 @@ test("Scheitert das Speichern, bleibt der Versuch erhalten", async () => {
   const failed = await P.generateRound({ ask: fakeAi(period).ask, store: s, period, now, log: () => {}, subs: ["sp-fussball"], translate: false });
   assert.equal(failed, 1);
   assert.equal((await store.tries(period.id)).length, 0);
+});
+
+test("Früh-Tipps vorbeugen: Was schon vor Tippschluss feststehen kann oder keinen frühesten Tag nennt, kommt nicht in den Pool", async () => {
+  const period = Core.period("week", day("2026-12-28"));
+  const mk = (n, earliest) => ({ statement: `Der Verband ${n} beschließt bis zum Stichtag die Reform Nummer ${n}`, ...(earliest === undefined ? {} : { earliest }), deadline: period.lastEventDay, probability: 40, rationale: "r", criterion: "c", source_url: "" });
+  const before = Core.ymd(Core.addDays(Core.parseYmd(period.firstEventDay), -1));
+  const ask = async (req) => {
+    if (req.system.includes("Ereignis-Redaktion")) {
+      assert.match(req.prompt, /„earliest“ ist der früheste Tag/);
+      return { text: JSON.stringify([mk("Alpha", period.firstEventDay), mk("Bravo", before), mk("Charlie"), mk("Delta", "irgendwann"), mk("Echo", period.lastEventDay)]), sources: [] };
+    }
+    return { text: JSON.stringify([1, 2].map((nr) => ({ nr, ok: true }))), sources: [] };
+  };
+  const { events, stats } = await P.generateSub({ ask, period, sub: "pol-de", count: 5, now: day("2026-12-28") });
+  assert.deepEqual(events.map((e) => e.statement.split(" ")[2]), ["Alpha", "Echo"]);
+  assert.equal(stats.ruleRejected, 3);
+});
+
+test("Früh-Tipps absichern: Stand das Ergebnis schon vor Tippschluss fest, wird annulliert; sonst zählt es", async () => {
+  const w = await createDb();
+  await w.rpc("nd_register", { p_name: "Anna", p_code: code(0) });
+  const g = await w.rpc("nd_create_group", { p_code: code(0), p_name: "G", p_lang: "de", p_subs: ["pol-de"], p_counts: { week: 3 }, p_bots: false });
+  await w.seedRound("week:2026-W50", "week", 24, { subs: ["pol-de"], perSub: 3 });
+  const drawn = (await w.rpc("nd_group_state", { p_code: code(0), p_group: g.id })).rounds[0].events.map((e) => e.id);
+  await w.admin("update events set deadline = '2026-12-10'");
+  for (const [i, tag] of ["FRUEH", "SPAET", "OHNE"].entries()) await w.admin("update events set statement = $2 || ' ' || statement where key = (select key from events where id = $1)", [drawn[i], tag]);
+  await w.admin("update rounds set tip_close = now() - interval '1 day'");
+  const tipClose = Core.periodById("week:2026-W50").tipClose;
+  const before = Core.ymd(Core.addDays(Core.parseYmd(tipClose), -1));
+
+  const resolve = (req, SRC) => ({ sources: [SRC], text: JSON.stringify((req.prompt.match(/^\d+\. „.*$/gm) || []).map((line, i) => ({
+    nr: i + 1, outcome: "yes", source_url: SRC.url, why_de: "Belegt.", why_en: "Proven.",
+    decided_on: line.includes("FRUEH") ? before : line.includes("SPAET") ? tipClose : "" }))) });
+  const ai = fakeAi(null, { resolve });
+  assert.match(P.resolvePrompt({ events: [{ statement: "x", deadline: "2026-12-10" }], now: day("2026-12-11") }), /"decided_on"/);
+  const log = [];
+  await P.resolveDue({ ask: ai.ask, store: dbStore(w), now: day("2026-12-11"), log: (m) => log.push(m) });
+
+  const rows = (await w.admin("select statement, outcome, outcome_why, outcome_url from events where lang = 'de' order by statement")).rows;
+  const by = (tag) => rows.find((r) => r.statement.startsWith(tag));
+  assert.equal(by("FRUEH").outcome, "void");
+  assert.match(by("FRUEH").outcome_why, /vor dem Tippschluss/);
+  assert.equal(by("FRUEH").outcome_url, "https://news.example/meldung"); // Beleg bleibt sichtbar
+  assert.equal(by("SPAET").outcome, "yes"); // am Tag des Tippschlusses entschieden: zählt
+  assert.equal(by("OHNE").outcome, "yes"); // ohne Datum gilt das Urteil wie bisher
+  assert.ok(log.some((m) => m.includes("vor Tippschluss")));
 });

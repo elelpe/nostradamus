@@ -119,7 +119,7 @@ Aufgabe: Suche zuerst im Netz nach aktuellen Meldungen und nach festen Terminen 
 
 Regeln:
 1. Jede Vorhersage ist eine Aussage, die am Ende eindeutig wahr oder falsch ist, zum Beispiel „X gewinnt am 03.01.2027 gegen Y“ oder „Z geschieht bis 31.01.2027“. Keine Fragen, keine Mehrfachauswahl, keine Schätzfragen ohne feste Schwelle.
-2. Die Entscheidung fällt frühestens am ${de(period.firstEventDay)} und spätestens am ${de(period.lastEventDay)}. „deadline“ ist der Tag, an dem das Ergebnis spätestens feststeht. Nichts, was heute schon entschieden ist oder vor dem ${de(period.firstEventDay)} entschieden wird.
+2. Die Entscheidung fällt frühestens am ${de(period.firstEventDay)} und spätestens am ${de(period.lastEventDay)}. „deadline“ ist der Tag, an dem das Ergebnis spätestens feststeht. Nichts, was heute schon entschieden ist oder vor dem ${de(period.firstEventDay)} entschieden wird. Bis zum ${de(period.firstEventDay)} darf noch getippt werden: Kann eine Vorhersage schon vorher eintreten oder scheitern (zum Beispiel „Z geschieht bis …“, obwohl Z jederzeit geschehen kann), ist sie unzulässig. „earliest“ ist der früheste Tag, an dem das Ergebnis feststehen kann; er darf nicht vor dem ${de(period.firstEventDay)} liegen.
 3. Das Ergebnis muss sich später durch Nachrichtenmeldungen belegen lassen; ohne Meldung wird die Vorhersage annulliert. Nenne konkrete Namen, Schwellenwerte und Termine. Vermeide Dehnbares wie „deutlich“, „erfolgreich“ oder „sorgt für Aufsehen“.
 4. „probability“ ist die Wahrscheinlichkeit in Prozent (5 bis 95), dass die Aussage wahr wird. Schätze ehrlich und nutze Erfahrungswerte: Favoriten gewinnen nicht immer, Angekündigtes verzögert sich oft, und die meisten Überraschungen bleiben aus. Mische wahrscheinliche, offene und unwahrscheinliche Vorhersagen. Nichts über ${SURE} Prozent: Was so gut wie sicher eintritt, ist keine Vorhersage.
 5. Tabu sind Todesfälle, Gewalt, Kriegshandlungen, Anschläge, Unglücke, Naturkatastrophen, Krankheiten einzelner Personen und Spekulationen über das Privatleben.
@@ -129,13 +129,13 @@ Regeln:
 10. Schreibe „statement“, „rationale“ und „criterion“ auf Deutsch.
 
 Antworte am Ende mit einem JSON-Array. Jedes Element:
-{"statement": "…", "deadline": "JJJJ-MM-TT", "probability": 35, "rationale": "ein Satz, höchstens 25 Wörter, warum diese Wahrscheinlichkeit", "criterion": "woran man das Ergebnis erkennt", "source_url": "Adresse des Suchtreffers, auf den du dich stützt, unverändert übernommen, sonst leer"}
+{"statement": "…", "earliest": "JJJJ-MM-TT", "deadline": "JJJJ-MM-TT", "probability": 35, "rationale": "ein Satz, höchstens 25 Wörter, warum diese Wahrscheinlichkeit", "criterion": "woran man das Ergebnis erkennt", "source_url": "Adresse des Suchtreffers, auf den du dich stützt, unverändert übernommen, sonst leer"}
 Verwende innerhalb der Texte keine doppelten Anführungszeichen.${taken}`;
 }
 
 const CHECK_SYSTEM =
   "Du bist die strenge Schlussredaktion des Tippspiels „Nostradamus“. Du prüfst Vorhersagen, bevor sie ungesehen " +
-  "veröffentlicht werden, und lässt im Zweifel durchfallen. Durchfallen lässt du auch Vorhersagen, die nur fragen, ob ein fest angesetzter Termin oder eine " +
+  "veröffentlicht werden, und lässt im Zweifel durchfallen. Durchfallen lässt du Vorhersagen, deren Ausgang schon vor dem ersten Tag der Runde feststehen kann, weil bis dahin noch getippt wird. Durchfallen lässt du auch Vorhersagen, die nur fragen, ob ein fest angesetzter Termin oder eine " +
   "Veranstaltung planmäßig stattfindet, beginnt oder endet. Du antwortest ausschließlich mit gültigem JSON.";
 
 const TRANSLATE_SYSTEM =
@@ -163,6 +163,9 @@ async function generateSub({ ask, period, sub, count, now, avoid = [], startNo =
     const v = Core.validateEvent(raw, period);
     const key = v.ok ? norm(v.event.statement) : "";
     if (!v.ok || seen.has(key) || calendarOnly(v.event.statement) || avoid.some((s) => similar(s, v.event.statement))) { stats.ruleRejected++; continue; }
+    // Solange getippt werden darf, soll nichts entschieden sein können: frühester Entscheidungstag ab Tippschluss
+    const earliest = Core.parseYmd(String(raw.earliest || ""));
+    if (!earliest || Core.ymd(earliest) < period.firstEventDay) { stats.ruleRejected++; continue; }
     if (cutoff && v.event.deadline < cutoff && ++early > EARLY_MAX) { stats.ruleRejected++; continue; }
     seen.add(key);
     const src = matchSource(raw.source_url, sources);
@@ -307,8 +310,17 @@ Suche im Netz nach Meldungen zum Ausgang und entscheide jede Vorhersage:
 - "unknown": Keine gefundene Meldung belegt das Ergebnis ausreichend. Das bloße Fehlen einer Meldung ist kein Beleg.
 
 Antworte am Ende mit einem JSON-Array, ein Element je Vorhersage, in derselben Reihenfolge:
-{"nr": 1, "outcome": "yes" | "no" | "unknown", "source_url": "Adresse des belegenden Suchtreffers, unverändert übernommen, sonst leer", "why_de": "ein Satz auf Deutsch", "why_en": "derselbe Satz auf Englisch"}
+{"nr": 1, "outcome": "yes" | "no" | "unknown", "source_url": "Adresse des belegenden Suchtreffers, unverändert übernommen, sonst leer", "decided_on": "JJJJ-MM-TT: der Tag, an dem das Ergebnis laut Meldung feststand (bei einer Vorhersage mit „bis“ der Tag, an dem das Ereignis eintrat), sonst leer", "why_de": "ein Satz auf Deutsch", "why_en": "derselbe Satz auf Englisch"}
 Verwende innerhalb der Texte keine doppelten Anführungszeichen.`;
+}
+
+// Tag, an dem das Ergebnis laut KI feststand, wenn er vor dem Tippschluss der Runde liegt; sonst "".
+// Ohne brauchbares Datum gilt das Urteil wie bisher.
+function decidedEarly(ev, decidedOn) {
+  const day = Core.parseYmd(String(decidedOn || "").slice(0, 10));
+  let period = null;
+  try { period = Core.periodById(ev.round_id); } catch { period = null; }
+  return day && period && Core.ymd(day) < period.tipClose ? Core.ymd(day) : "";
 }
 
 // Wertet die fälligen Ereignisse einer Unterkategorie gemeinsam aus. Ja oder Nein gilt nur mit einem
@@ -333,7 +345,13 @@ async function resolveBatch({ ask, store, events, now, log }) {
     if (!v || !["yes", "no", "unknown"].includes(v.outcome)) { failed++; log(`${ev.key}: FEHLER keine Antwort der KI zu diesem Ereignis`); continue; }
     const src = matchSource(v.source_url, sources);
     try {
-      if ((v.outcome === "yes" || v.outcome === "no") && src && httpsOnly(src.url)) {
+      const early = (v.outcome === "yes" || v.outcome === "no") && src && httpsOnly(src.url) ? decidedEarly(ev, v.decided_on) : "";
+      if (early) {
+        // Stand schon fest, als noch getippt werden durfte: niemand bekommt Punkte
+        await store.setOutcome(ev.key, { outcome: "void", outcome_title: `${host(src.url)}: ${src.title}`.slice(0, 200), outcome_url: src.url, last_try: today },
+          { de: `Stand schon am ${de(early)} fest, vor dem Tippschluss.`, en: `Was already decided on ${early}, before tips closed.` });
+        log(`${ev.key}: annulliert (schon am ${early} entschieden, vor Tippschluss)`);
+      } else if ((v.outcome === "yes" || v.outcome === "no") && src && httpsOnly(src.url)) {
         await store.setOutcome(ev.key, { outcome: v.outcome, outcome_title: `${host(src.url)}: ${src.title}`.slice(0, 200), outcome_url: src.url, last_try: today },
           { de: String(v.why_de || "").slice(0, 300), en: String(v.why_en || "").slice(0, 300) });
         log(`${ev.key}: ${v.outcome}`);

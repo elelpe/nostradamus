@@ -318,7 +318,7 @@
       const names = (side) => players().filter((pl) => r.tips[pl.id] && r.tips[pl.id][ev.id] === side).map((pl) => (pl.me ? `<strong>${esc(t("you"))}</strong>` : `<bdi>${esc(pl.name)}</bdi>`)).join(", ") || esc(t("nobody"));
       let verdict, cls = "pending";
       if (out === "yes" || out === "no") { verdict = t(out === "yes" ? "outYes" : "outNo"); cls = out; }
-      else if (out === "void") { verdict = t("outVoid"); cls = "void"; }
+      else if (out === "void") { verdict = t(r.outcomes[ev.id] && safeUrl(r.outcomes[ev.id].url) ? "outVoidEarly" : "outVoid"); cls = "void"; } // mit Beleg annulliert: stand vor Tippschluss fest
       else verdict = C.isDue(ev, now()) ? t("outSearching") : t("outOpen", { day: fmtDay(ev.deadline) });
       let mine = "";
       if (out === "yes" || out === "no") mine = !my ? t("notTipped") : my === out ? t("gained", { p: num(C.points(ev.prob, my)) }) : t("missed");
